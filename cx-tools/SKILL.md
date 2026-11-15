@@ -1,0 +1,104 @@
+---
+name: cx-tools
+description: >-
+  Run and manage interactive Codex companions in tmux with cx, including task
+  handoff, completion waits, approval alerts, and companion cleanup. Use when
+  the user requests cx or a visible Codex companion, or continues an established
+  cx workflow. Ordinary coding tasks alone do not select this workflow.
+---
+
+# CX tools
+
+Use the bundled `scripts/cx` to manage Codex windows in the current tmux session.
+Resolve its absolute path from this skill's installed directory; do not assume
+`cx` is on PATH or prefer an unrelated copy in `~/.claude/bin`.
+Examples below use `CX` for that absolute executable path.
+
+## Before starting
+
+- Require Python 3.11+, tmux, and an authenticated `codex` executable on PATH.
+  This script uses Unix file locking and does not run natively on Windows.
+- Check `$TMUX` and use `"$CX" ls --all` to identify existing companions. Outside
+  tmux, report the missing session; use another execution method only when it
+  fits the user's requested workflow and is available.
+- Keep the assigned task within the user's authorization. A companion does not
+  inherit the parent conversation or confer permission for external actions.
+- Put the purpose, scope, files to preserve, checks, and a concise report format
+  in a task file or stdin. Select a unique name; numeric names after the first
+  argument are reserved for task numbers in `wait`.
+
+## Start and continue
+
+```bash
+"$CX" start inspect --cd /path/to/repository --task - -- -s read-only -a on-request <<'TASK'
+Inspect the requested change. Preserve the working tree.
+Report actionable findings with file locations, checks run, and remaining limits.
+TASK
+"$CX" wait inspect --timeout 600
+```
+
+Use `-s workspace-write` for authorized file edits. Put optional `--model M`,
+`--effort E`, and `--tier T` before `--`; Codex options belong after it. Model and
+effort choices follow the user's request and governing instructions. Inspect
+`codex --help` for options supported by the installed version. To let the user
+handle approval requests directly, add `-c 'approvals_reviewer="user"'` after
+`--`. Never answer approval dialogs by sending keystrokes on the user's behalf.
+
+For a follow-up, use `"$CX" run inspect next-task.md --timeout 600`. It sends the
+task to the existing conversation and waits. `send` only delivers the task.
+Omitting the file, or using `-`, reads stdin. Submit follow-ups after the previous
+task finishes unless the user intends to interrupt it.
+
+When several companions edit the same repository, use separate worktrees, for
+example `start ... -- --worktree -s workspace-write -a on-request`. Use distinct
+names. Read the resulting diff and verify the assigned checks before accepting
+the companion's report.
+
+## Handle wait results
+
+Run waits through the host's background execution facility, and check its result
+when it finishes. Avoid a blocking call that prevents progress updates. Routine
+progress comes from `wait`, not repeated calls to `peek`.
+
+| Exit | Meaning and next action |
+| --- | --- |
+| `0` | A turn finished. Read the report and verify the outcome; this code alone does not establish task success. |
+| `10` | An approval dialog was detected. Relay the request to the user, then resume `wait`. |
+| `3` | The pane ended or the state disappeared. Inspect `ls --all` and, if the pane remains, `peek NAME -n 30`. |
+| `124` | The wait timed out; the companion continues running. Diagnose with `peek` or wait again. |
+| Other | Read stderr and resolve the failure before retrying. |
+
+`wait NAME` follows the latest submitted task; `wait NAME NNN` selects one task.
+`wait NAME1 NAME2 ...` reports the earliest new completion or approval event,
+skipping tasks already complete when the wait begins. If all are already
+complete, it prints their reports. Remove reported completions from the pending
+set before waiting again. Already reported approval requests pause the timeout
+while the dialog remains visible.
+
+Completion detection uses Codex's `agent-turn-complete` notify event. Approval
+detection recognizes English TUI dialog text and can miss a changed or localized
+dialog; inspect the pane when a wait appears stuck. `peek` is diagnostic.
+Use `reset-thread NAME` only after confirming the stored thread ID is wrong;
+it clears the completion filter and does not restart Codex.
+
+## State and cleanup
+
+State lives under `${XDG_STATE_HOME:-~/.local/state}/cx/SESSION/NAME`. Grouped tmux
+sessions share a namespace; existing member-session paths remain readable.
+Tasks and reports persist when a stopped name is reused. The notify override
+belongs to the launched Codex process and chains the notify command read from
+`~/.codex/config.toml` without editing that file. The helper currently reads
+this default path even when `CODEX_HOME` points elsewhere.
+
+Close only companions assigned to this task. `stop NAME` closes the window and
+keeps its records; `stop NAME --purge` also deletes that name's task and report
+directory. Preserve records still needed by the user or another task.
+
+`prune` previews closed records whose recorded owner process has ended;
+`prune --yes` deletes those candidates. Preview and establish ownership before
+deletion. Missing owner identity yields an unknown status and is retained.
+Claude ownership uses `CLAUDE_PID` and `CLAUDE_CODE_SESSION_ID` when provided;
+other hosts may have unknown ownership. Do not invent these values to enable
+pruning. Purging cx records does not remove a Codex-managed worktree.
+
+For installation and the complete command list, read [README.md](README.md).

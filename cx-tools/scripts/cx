@@ -1,0 +1,1041 @@
+#!/usr/bin/env python3
+"""Run an interactive Codex companion in the current tmux session."""
+
+import argparse
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import tomllib
+
+
+class CxError(Exception):
+    def __init__(self, message: str, code: int = 1):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Session:
+    name: str
+    key: str
+    state_keys: tuple[str, ...]
+
+
+@dataclass
+class Metadata:
+    pane_id: str = ""
+    window_name: str = ""
+    cwd: str = ""
+    started_at: str = ""
+    next_task: int = 1
+    sent_at: dict[str, str] = field(default_factory=dict)
+    thread_id: str = ""
+    approvals: dict[str, dict] = field(default_factory=dict)
+    owner: dict[str, str | int] = field(default_factory=dict)
+
+
+@dataclass
+class ApprovalProbe:
+    request_id: str = ""
+    first_seen: str = ""
+    observed_at: float = 0.0
+
+
+@dataclass
+class WaitTarget:
+    name: str
+    state: Path
+    number: int
+    sent_at: float
+    probe: ApprovalProbe = field(default_factory=ApprovalProbe)
+
+
+@dataclass
+class WaitEvent:
+    name: str
+    message: str
+    code: int
+    occurred_at: float
+    approval_id: str = ""
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def timestamp(value: str) -> float:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.timestamp()
+
+
+def component(value: str) -> str:
+    if (
+        not value
+        or value in {".", ".."}
+        or "/" in value
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise CxError(f"잘못된 세션/작업 이름: {value!r}", 2)
+    return value
+
+
+def tmux(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
+    result = subprocess.run(
+        ["tmux", *arguments], capture_output=True, text=True, check=False
+    )
+    if check and result.returncode:
+        raise CxError(f"tmux 오류: {result.stderr.strip() or '명령 실패'}")
+    return result
+
+
+def current_session() -> Session:
+    if not os.environ.get("TMUX"):
+        raise CxError("tmux 밖입니다. tmux 세션 안에서 실행하세요", 2)
+    result = tmux(
+        "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""),
+        "#{session_name}\t#{session_grouped}\t#{session_group}",
+    )
+    name, grouped, group = result.stdout.rstrip("\n").split("\t")
+    name = component(name)
+    key = component(group) if grouped == "1" else name
+    names = {name}
+    if grouped == "1":
+        result = tmux(
+            "list-sessions", "-F", "#{session_name}\t#{session_grouped}\t#{session_group}"
+        )
+        for line in result.stdout.splitlines():
+            member, is_grouped, member_group = line.split("\t")
+            if is_grouped == "1" and member_group == group:
+                names.add(component(member))
+    return Session(name, key, (key, *sorted(names - {key})))
+
+
+def session_state_path(session: str) -> Path:
+    root = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
+    return Path(root).expanduser().resolve() / "cx" / component(session)
+
+
+def state_paths(session: Session, name: str) -> list[Path]:
+    return [session_state_path(key) / component(name) for key in session.state_keys]
+
+
+def state_path(session: Session, name: str) -> Path:
+    paths = state_paths(session, name)
+    existing = [path for path in paths if path.exists() or path.is_symlink()]
+    if len(existing) > 1:
+        # Prefer the running companion over a stale record of the same name.
+        for path in existing:
+            try:
+                with metadata_file(path) as (_, meta):
+                    if pane_alive(meta, session):
+                        return path
+            except (CxError, OSError, ValueError):
+                pass
+    # Keep legacy paths in place: running panes still notify through CX_STATE.
+    return existing[0] if existing else paths[0]
+
+
+def recorded_states(session: Session) -> list[Path]:
+    states = []
+    for key in session.state_keys:
+        try:
+            states.extend(sorted(
+                path for path in session_state_path(key).iterdir()
+                if not path.is_symlink() and path.is_dir()
+            ))
+        except FileNotFoundError:
+            pass
+    return states
+
+
+def windows(session: Session) -> list[tuple[str, str, str, bool]]:
+    result = tmux(
+        "list-windows", "-t", session.name,
+        "-F", "#{window_id}\t#{pane_id}\t#{pane_dead}\t#{window_name}",
+    )
+    entries = []
+    for line in result.stdout.splitlines():
+        window_id, pane_id, dead, name = line.split("\t", 3)
+        entries.append((name, window_id, pane_id, dead == "0"))
+    return entries
+
+
+def pane_alive(meta: Metadata, session: Session) -> bool:
+    if not meta.pane_id:
+        return False
+    result = tmux(
+        "display-message", "-p", "-t", meta.pane_id,
+        "#{?session_grouped,#{session_group},#{session_name}}\t#{window_name}\t#{pane_dead}",
+        check=False,
+    )
+    expected = f"{session.key}\t{meta.window_name}\t0"
+    return result.returncode == 0 and result.stdout.rstrip("\n") == expected
+
+
+def require_alive(meta: Metadata, session: Session) -> None:
+    if not pane_alive(meta, session):
+        raise CxError(f"pane이 없거나 종료됨: {meta.window_name}", 3)
+
+
+def process_started(pid: int) -> str | None:
+    env = os.environ.copy()
+    env.update({"LC_ALL": "C", "LANG": "C", "TZ": "UTC"})
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True, text=True, check=False, env=env,
+        )
+    except OSError:
+        return None
+    if result.returncode == 0:
+        return result.stdout.strip() or None
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return ""
+    return None
+
+
+def capture_owner() -> dict[str, str | int]:
+    try:
+        pid = int(os.environ.get("CLAUDE_PID", "0"))
+    except ValueError:
+        pid = 0
+    pane = os.environ.get("TMUX_PANE", "")
+    window = ""
+    if pane:
+        try:
+            result = tmux(
+                "display-message", "-p", "-t", pane,
+                "#{window_index}:#{window_name}", check=False,
+            )
+            if result.returncode == 0:
+                window = result.stdout.strip()
+        except (CxError, OSError):
+            pass
+    return {
+        "session_id": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+        "pid": pid,
+        "pid_started": (process_started(pid) or "") if pid > 0 else "",
+        "pane": pane,
+        "window": window,
+        "recorded_at": now_iso(),
+    }
+
+
+def owner_status(owner: dict) -> str:
+    pid = owner.get("pid", 0)
+    started = owner.get("pid_started", "")
+    if type(pid) is not int or pid <= 0 or not isinstance(started, str) or not started:
+        return "모름"
+    current = process_started(pid)
+    if current is None:
+        return "모름"
+    return "살아있음" if current == started else "끝남"
+
+
+@contextmanager
+def metadata_file(state: Path, *, create: bool = False, write: bool = False):
+    for _ in range(3):
+        if create:
+            state.mkdir(parents=True, exist_ok=True)
+        try:
+            handle = (state / "meta.json").open(
+                "a+" if create else ("r+" if write else "r"), encoding="utf-8"
+            )
+        except FileNotFoundError:
+            if create:
+                continue
+            raise CxError("상태 없음: cx start로 먼저 시작하세요", 3) from None
+        with handle:
+            fcntl.flock(handle, fcntl.LOCK_EX if create or write else fcntl.LOCK_SH)
+            if os.fstat(handle.fileno()).st_nlink == 0:
+                if create:
+                    continue
+                raise CxError("상태 없음: cx start로 먼저 시작하세요", 3)
+            handle.seek(0)
+            contents = handle.read()
+            try:
+                meta = Metadata(**json.loads(contents)) if contents else Metadata()
+                if (
+                    not all(isinstance(value, str) for value in (
+                        meta.pane_id, meta.window_name, meta.cwd, meta.started_at, meta.thread_id
+                    ))
+                    or type(meta.next_task) is not int
+                    or meta.next_task < 1
+                    or not isinstance(meta.sent_at, dict)
+                    or not all(isinstance(key, str) and isinstance(value, str)
+                               for key, value in meta.sent_at.items())
+                    or not isinstance(meta.approvals, dict)
+                    or not all(
+                        isinstance(key, str) and isinstance(value, dict)
+                        and isinstance(value.get("first_seen"), str)
+                        and type(value.get("reported")) is bool
+                        and isinstance(value.get("summary"), str)
+                        for key, value in meta.approvals.items()
+                    )
+                    or not isinstance(meta.owner, dict)
+                    or not all(isinstance(meta.owner.get(key, ""), str) for key in (
+                        "session_id", "pid_started", "pane", "window", "recorded_at"
+                    ))
+                    or type(meta.owner.get("pid", 0)) is not int
+                ):
+                    raise ValueError("필드 형식 오류")
+            except (TypeError, ValueError) as error:
+                raise CxError(f"meta.json 오류: {error}") from None
+            yield handle, meta
+            return
+    raise CxError("상태 파일을 열 수 없습니다: 기록이 반복해서 삭제됨")
+
+
+def save_metadata(handle, meta: Metadata) -> None:
+    data = asdict(meta)
+    if data["owner"] == {}:
+        del data["owner"]
+    contents = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    handle.seek(0)
+    handle.truncate()
+    handle.write(contents)
+    handle.flush()
+
+
+def read_task(source: str | None) -> str:
+    if source is None or source == "-":
+        return sys.stdin.read()
+    return Path(source).expanduser().read_text(encoding="utf-8")
+
+
+def store_task(state: Path, meta: Metadata, contents: str) -> tuple[int, str]:
+    number = meta.next_task
+    tasks = state / "tasks"
+    tasks.mkdir(exist_ok=True)
+    path = tasks / f"{number:03d}.md"
+    path.write_text(contents, encoding="utf-8")
+    meta.next_task += 1
+    prompt = (
+        f"[cx:{number:03d}] 작업 설명 파일을 읽고 그대로 수행하라: {path}"
+        " — 끝나면 마지막 메시지에 보고만 짧게 쓴다."
+    )
+    return number, prompt
+
+
+def toml_string(value: str) -> str:
+    # JSON quoting is also valid TOML for scalar Unicode, with DEL escaped.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def chain_notify_config() -> list[str]:
+    path = Path.home() / ".codex" / "config.toml"
+    try:
+        with path.open("rb") as handle:
+            command = tomllib.load(handle).get("notify", [])
+    except FileNotFoundError:
+        return []
+    if not isinstance(command, list) or not all(isinstance(item, str) for item in command):
+        raise CxError("Codex notify 설정은 문자열 배열이어야 합니다")
+    return command
+
+
+def start(args) -> None:
+    session = current_session()
+    name = component(args.name)
+    window_name = f"cx-{name}"
+    if any(entry[0] == window_name for entry in windows(session)):
+        raise CxError("이미 있음: cx send를 쓰세요")
+    cwd = Path(args.cd).expanduser().resolve() if args.cd else Path.cwd()
+    if not cwd.is_dir():
+        raise CxError(f"디렉터리 없음: {cwd}")
+    codex = shutil.which("codex")
+    if not codex:
+        raise CxError("codex 실행 파일을 찾을 수 없습니다")
+    chained = json.dumps(chain_notify_config(), ensure_ascii=False)
+    notifier = [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "notify"]
+    override = "notify=[" + ",".join(toml_string(part) for part in notifier) + "]"
+    command = [codex, "-c", override]
+    if args.model is not None:
+        command.extend(["-m", args.model])
+    if args.effort is not None:
+        command.extend(["-c", f"model_reasoning_effort={toml_string(args.effort)}"])
+    if args.tier is not None:
+        command.extend(["-c", f"service_tier={toml_string(args.tier)}"])
+    command.extend(args.codex_options)
+    contents = read_task(args.task) if args.task is not None else None
+    state = state_path(session, name)
+    with metadata_file(state, create=True) as (handle, meta):
+        # Preserve task numbers and reports when a stopped name is started again.
+        if any(entry[0] == window_name for entry in windows(session)):
+            raise CxError("이미 있음: cx send를 쓰세요")
+        number = None
+        if contents is not None:
+            number, prompt = store_task(state, meta, contents)
+            command.append(prompt)
+        started_at = now_iso()
+        result = tmux(
+            "new-window", "-d", "-P", "-F", "#{pane_id}",
+            "-t", f"{session.name}:", "-n", window_name, "-c", str(cwd),
+            "-e", f"CX_STATE={state}", "-e", f"CX_CHAIN_NOTIFY={chained}",
+            "--", shlex.join(command),
+        )
+        meta.pane_id = result.stdout.strip()
+        meta.window_name = window_name
+        meta.cwd = str(cwd)
+        meta.started_at = started_at
+        meta.thread_id = ""
+        meta.owner = capture_owner()
+        if number is not None:
+            meta.sent_at[f"{number:03d}"] = started_at
+        save_metadata(handle, meta)
+        tmux("set-option", "-p", "-t", meta.pane_id, "remain-on-exit", "on")
+    print(f"{window_name} 시작 (pane {meta.pane_id})")
+
+
+def send_task(name: str, source: str | None) -> int:
+    session = current_session()
+    state = state_path(session, name)
+    with metadata_file(state) as (_, meta):
+        require_alive(meta, session)
+    contents = read_task(source)
+    with metadata_file(state, write=True) as (handle, meta):
+        require_alive(meta, session)
+        remaining = 5 - (time.time() - timestamp(meta.started_at))
+        if remaining > 0:
+            time.sleep(remaining)
+        require_alive(meta, session)
+        number, prompt = store_task(state, meta, contents)
+        result = tmux("send-keys", "-t", meta.pane_id, "-l", "--", prompt, check=False)
+        if result.returncode:
+            raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
+        time.sleep(0.3)
+        meta.sent_at[f"{number:03d}"] = now_iso()
+        save_metadata(handle, meta)
+        result = tmux("send-keys", "-t", meta.pane_id, "Enter", check=False)
+        if result.returncode:
+            raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
+    return number
+
+
+def send(args) -> None:
+    number = send_task(args.name, args.file)
+    print(f"cx-{args.name} 작업 {number:03d} 전달")
+
+
+def read_turns(path: Path) -> list[dict]:
+    try:
+        handle = path.open(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    turns = []
+    with handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        for line in handle:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict):
+                turns.append(record)
+    return turns
+
+
+def find_completion_event(
+    path: Path, number: int, sent_at: float, meta: Metadata | None = None
+) -> tuple[str, float] | None:
+    if meta is None:
+        meta = Metadata()
+    marker = f"[cx:{number:03d}]"
+    turns = read_turns(path)
+    has_client = any(
+        isinstance(record.get("payload"), dict) and "client" in record["payload"]
+        for record in turns
+    )
+    for record in turns:
+        payload = record.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "agent-turn-complete":
+            continue
+        if has_client and payload.get("client") != "codex-tui":
+            continue
+        if meta.thread_id and payload.get("thread-id") != meta.thread_id:
+            continue
+        message = payload.get("last-assistant-message")
+        if not isinstance(message, str):
+            continue
+        if "input-messages" in payload:
+            inputs = payload["input-messages"]
+            if not isinstance(inputs, list) or not any(
+                isinstance(value, str) and value.lstrip().startswith(marker) for value in inputs
+            ):
+                continue
+        else:
+            try:
+                if timestamp(record["received_at"]) < sent_at:
+                    continue
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            title = message.strip()
+            if title.startswith('{"title":') and len(title.splitlines()) == 1:
+                try:
+                    json.loads(title)
+                except ValueError:
+                    pass
+                else:
+                    continue
+        thread_id = payload.get("thread-id")
+        if not meta.thread_id and isinstance(thread_id, str):
+            meta.thread_id = thread_id
+        try:
+            received_at = timestamp(record["received_at"])
+            if not math.isfinite(received_at):
+                raise ValueError("invalid completion time")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            received_at = sent_at
+        return message, received_at
+    return None
+
+
+def find_completion(
+    path: Path, number: int, sent_at: float, meta: Metadata | None = None
+) -> str | None:
+    event = find_completion_event(path, number, sent_at, meta)
+    return event[0] if event is not None else None
+
+
+# codex-cli 0.166.0 TUI strings; notify only emits agent-turn-complete.
+# PermissionRequest hooks require separate trust and precede the approval decision.
+APPROVAL_TITLE = re.compile(
+    r"^(?:Would you like to (?:run the following command|make the following edits|"
+    r"grant these permissions|send input to the existing terminal)\?"
+    r"|Would you like to send input to terminal\b.*"
+    r"|Do you want to approve network access to\b.*)$"
+)
+APPROVAL_CHOICE = re.compile(r"^[›❯>●\s]*(?:\d+[.)]\s*)?(Yes, |No, |Cancel this request)")
+ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
+
+
+def approval_request(screen: str) -> str | None:
+    screen = ANSI_ESCAPE.sub("", screen)
+    lines = [line.strip(" \t│┃║╭╮╰╯┌┐└┘─━") for line in screen.splitlines()]
+    for index in range(len(lines) - 1, -1, -1):
+        if not APPROVAL_TITLE.fullmatch(lines[index]):
+            continue
+        choices = [offset for offset in range(index + 1, len(lines))
+                   if APPROVAL_CHOICE.match(lines[offset])]
+        # A quoted question in the transcript alone is not an approval dialog.
+        if not any("Yes, " in lines[offset] for offset in choices) or not any(
+            "No, " in lines[offset] or "Cancel this request" in lines[offset]
+            for offset in choices
+        ):
+            continue
+        request = " ".join(lines[index:choices[0]])
+        return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", request).split())
+    return None
+
+
+def observe_approval(meta: Metadata, probe: ApprovalProbe) -> tuple[str, bool]:
+    result = tmux("capture-pane", "-p", "-t", meta.pane_id, "-S", "-40", check=False)
+    request = approval_request(result.stdout) if result.returncode == 0 else None
+    if request is None:
+        probe.request_id = ""
+        return "", False
+    # Include the task and pane so a later task can request the same command again.
+    identity = f"{meta.pane_id}\n{meta.next_task - 1}\n{request}"
+    request_id = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:8]
+    observed_at = time.monotonic()
+    if probe.request_id != request_id:
+        probe.request_id = request_id
+        probe.first_seen = now_iso()
+        probe.observed_at = observed_at
+        return request_id, False
+    if observed_at - probe.observed_at < 2:
+        return request_id, False
+    if request_id not in meta.approvals:
+        meta.approvals[request_id] = {
+            "first_seen": probe.first_seen,
+            "reported": False,
+            "summary": request[:200],
+        }
+    return request_id, True
+
+
+def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitEvent]:
+    session = current_session()
+    targets = []
+    already_completed = []
+    for name in names:
+        state = state_path(session, name)
+        try:
+            with metadata_file(state, write=len(names) > 1) as (handle, meta):
+                task_number = meta.next_task - 1 if number is None else number
+                key = f"{task_number:03d}"
+                if task_number < 1 or key not in meta.sent_at:
+                    raise CxError(f"보낸 작업 없음: {key}")
+                sent_at = timestamp(meta.sent_at[key])
+                if len(names) > 1:
+                    thread_id = meta.thread_id
+                    completion = find_completion_event(
+                        state / "turns.jsonl", task_number, sent_at, meta
+                    )
+                    if meta.thread_id != thread_id:
+                        save_metadata(handle, meta)
+                    if completion is not None:
+                        message, received_at = completion
+                        already_completed.append(WaitEvent(name, message, 0, received_at))
+                        continue
+                targets.append(WaitTarget(name, state, task_number, sent_at))
+        except CxError as error:
+            if len(names) > 1:
+                raise CxError(f"[cx-{name}]\n{error}", error.code) from None
+            raise
+    if not targets:
+        return already_completed
+    remaining = timeout
+    previous_tick = time.monotonic()
+    was_paused = False
+    while True:
+        events = []
+        paused = False
+        for target in targets:
+            try:
+                with metadata_file(target.state, write=True) as (handle, meta):
+                    before = asdict(meta)
+                    completion = find_completion_event(
+                        target.state / "turns.jsonl", target.number, target.sent_at, meta
+                    )
+                    if completion is not None:
+                        message, received_at = completion
+                        events.append(WaitEvent(target.name, message, 0, received_at))
+                    elif not pane_alive(meta, session):
+                        events.append(WaitEvent(
+                            target.name, f"pane이 없거나 종료됨: {meta.window_name}", 3, time.time()
+                        ))
+                    else:
+                        request_id, confirmed = observe_approval(meta, target.probe)
+                        approval = meta.approvals.get(request_id)
+                        if approval is not None and approval["reported"]:
+                            # A previously confirmed request pauses even on wait's first scan.
+                            paused = True
+                        elif confirmed:
+                            events.append(WaitEvent(
+                                target.name,
+                                f"승인 대기: cx-{target.name} — {approval['summary']}",
+                                10, timestamp(approval["first_seen"]), request_id,
+                            ))
+                    if asdict(meta) != before:
+                        save_metadata(handle, meta)
+            except CxError as error:
+                if error.code != 3:
+                    raise
+                events.append(WaitEvent(
+                    target.name, f"기록 삭제됨: cx-{target.name}", 3, time.time()
+                ))
+        if events:
+            event = min(events, key=lambda item: item.occurred_at)
+            if event.approval_id:
+                target = next(item for item in targets if item.name == event.name)
+                try:
+                    with metadata_file(target.state, write=True) as (handle, meta):
+                        approval = meta.approvals[event.approval_id]
+                        # Concurrent waiters must not report the same request twice.
+                        if approval["reported"]:
+                            continue
+                        approval["reported"] = True
+                        save_metadata(handle, meta)
+                except CxError as error:
+                    if error.code != 3:
+                        raise
+                    event = WaitEvent(
+                        target.name, f"기록 삭제됨: cx-{target.name}", 3, time.time()
+                    )
+            if event.code == 3:
+                prefix = f"[cx-{event.name}]\n" if len(names) > 1 else ""
+                raise CxError(prefix + event.message, 3)
+            return [event]
+        tick = time.monotonic()
+        if not paused and not was_paused:
+            remaining -= tick - previous_tick
+        previous_tick = tick
+        was_paused = paused
+        if remaining <= 0 and not paused:
+            hint = names[0] if len(names) == 1 else "|".join(names)
+            raise CxError(f"시간 초과: cx peek {hint}으로 확인", 124)
+        time.sleep(2 if paused else min(2, max(0, remaining)))
+
+
+def print_report(message: str) -> None:
+    sys.stdout.write(message)
+    if not message.endswith("\n"):
+        sys.stdout.write("\n")
+
+
+def wait(args) -> int:
+    names = args.names
+    number = None
+    if len(names) == 2 and re.fullmatch(r"[+-]?\d+", names[-1]):
+        number = int(names[-1])
+        if number < 1:
+            raise CxError("1 이상의 정수를 쓰세요", 2)
+        names = names[:1]
+    elif len(names) > 2 and any(re.fullmatch(r"[+-]?\d+", name) for name in names[1:]):
+        raise CxError("NNN 지정은 이름 하나일 때만 가능합니다", 2)
+    names = list(dict.fromkeys(component(name) for name in names))
+    events = wait_for(names, number, args.timeout)
+    for event in events:
+        if len(names) > 1:
+            print(f"[cx-{event.name}]")
+        print_report(event.message)
+    return events[0].code
+
+
+def run(args) -> int:
+    number = send_task(args.name, args.file)
+    event = wait_for([args.name], number, args.timeout)[0]
+    print_report(event.message)
+    return event.code
+
+
+def reset_thread(args) -> None:
+    session = current_session()
+    name = component(args.name)
+    with metadata_file(state_path(session, name), write=True) as (handle, meta):
+        meta.thread_id = ""
+        save_metadata(handle, meta)
+    print(f"cx-{name} thread_id 초기화")
+
+
+def peek(args) -> None:
+    session = current_session()
+    with metadata_file(state_path(session, args.name)) as (_, meta):
+        result = tmux(
+            "capture-pane", "-p", "-t", meta.pane_id, "-S", f"-{args.lines}", check=False
+        )
+        if result.returncode:
+            raise CxError(f"pane 없음: {meta.window_name}", 3)
+    lines = result.stdout.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines:
+        print("\n".join(lines[-args.lines:]))
+
+
+def list_companions(args) -> None:
+    session = current_session()
+    if getattr(args, "all", False):
+        list_all_companions(session)
+        return
+    entries = [entry for entry in windows(session) if entry[0].startswith("cx-")]
+    probes = {entry[0]: ApprovalProbe() for entry in entries}
+    for attempt in range(2):
+        rows = []
+        needs_confirmation = False
+        for window_name, _, pane_id, alive in entries:
+            name = window_name[3:]
+            state = state_path(session, name)
+            sent = 0
+            status = "쉬는 중" if alive else "종료됨"
+            try:
+                with metadata_file(state, write=True) as (handle, meta):
+                    before = asdict(meta)
+                    pane_id = meta.pane_id
+                    sent = meta.next_task - 1
+                    alive = pane_alive(meta, session)
+                    if not alive:
+                        status = "종료됨"
+                    else:
+                        started_at = timestamp(meta.started_at)
+                        pending = any(
+                            find_completion(state / "turns.jsonl", int(key), timestamp(value), meta)
+                            is None for key, value in meta.sent_at.items()
+                            if timestamp(value) >= started_at
+                        )
+                        status = "작업 중" if pending else "쉬는 중"
+                        request_id, confirmed = observe_approval(meta, probes[window_name])
+                        if confirmed:
+                            status = "승인 대기"
+                        elif request_id:
+                            needs_confirmation = True
+                    if asdict(meta) != before:
+                        save_metadata(handle, meta)
+            except CxError:
+                pass
+            completed = sum(
+                isinstance(record.get("payload"), dict)
+                and record["payload"].get("type") == "agent-turn-complete"
+                for record in read_turns(state / "turns.jsonl")
+            )
+            rows.append(
+                f"{name}  {pane_id}  {sent}  {completed}  "
+                f"{'살아있음' if alive else '종료됨'}  {status}"
+            )
+        if attempt == 0 and needs_confirmation:
+            time.sleep(2)
+        else:
+            break
+    for row in rows:
+        print(row)
+
+
+def list_all_companions(session: Session) -> None:
+    open_windows = {entry[0] for entry in windows(session)}
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    for state in recorded_states(session):
+        window = "열림" if f"cx-{state.name}" in open_windows else "없음"
+        try:
+            with metadata_file(state) as (_, meta):
+                owner = meta.owner
+                owner_id = owner.get("session_id", "")
+                mine = "  (나)" if owner_id and owner_id == session_id else ""
+                print(
+                    f"{state.name}  {window}  {meta.next_task - 1}  "
+                    f"{owner.get('window') or '-'}  {owner_id[:8] or '-'}  "
+                    f"{owner_status(owner)}{mine}"
+                )
+        except (CxError, OSError, ValueError):
+            print(f"{state.name}  {window}  meta 오류")
+
+
+def check_purge_path(state: Path, session: Session, name: str) -> None:
+    if (
+        state not in state_paths(session, name)
+        or state.is_symlink()
+        or state.resolve() != state
+        or (state.exists() and not state.is_dir())
+    ):
+        raise CxError(f"기록 삭제 거부: {state}")
+
+
+def purge_state(state: Path, session: Session, name: str) -> None:
+    check_purge_path(state, session, name)
+    shutil.rmtree(state)
+    print(f"기록 삭제: {state}")
+
+
+def prune(args) -> int:
+    session = current_session()
+    open_windows = {entry[0] for entry in windows(session)}
+    count = 0
+    failed = False
+    for state in recorded_states(session):
+        window_name = f"cx-{state.name}"
+        if window_name in open_windows:
+            continue
+        try:
+            with metadata_file(state) as (_, meta):
+                if owner_status(meta.owner) != "끝남":
+                    continue
+                owner = meta.owner
+            if not args.yes:
+                print(
+                    f"지울 기록: {state.name} (주인 {owner.get('window') or '-'} "
+                    f"{(owner.get('session_id') or '-')[:8]}, 끝남)"
+                )
+                count += 1
+                continue
+            with metadata_file(state, write=True) as (_, meta):
+                if any(entry[0] == window_name for entry in windows(session)):
+                    continue
+                if owner_status(meta.owner) != "끝남":
+                    continue
+                purge_state(state, session, state.name)
+                count += 1
+        except (CxError, OSError, ValueError) as error:
+            if args.yes:
+                print(f"{state.name}: {error}", file=sys.stderr)
+                failed = True
+    if args.yes:
+        for key in session.state_keys:
+            try:
+                os.rmdir(session_state_path(key))
+            except OSError:
+                pass
+        print(f"{count}개 삭제")
+    elif count:
+        print(f"미리보기: {count}개. 지우려면 cx prune --yes")
+    else:
+        print("지울 기록 없음")
+    return 1 if failed else 0
+
+
+def stop(args) -> None:
+    session = current_session()
+    name = component(args.name)
+    window_name = f"cx-{name}"
+    if args.purge:
+        states = [
+            state for state in state_paths(session, name)
+            if state.exists() or state.is_symlink()
+        ]
+        for state in states or [state_path(session, name)]:
+            check_purge_path(state, session, name)
+    closed = False
+    for entry_name, window_id, _, _ in windows(session):
+        if entry_name == window_name:
+            tmux("kill-window", "-t", window_id)
+            print(f"{window_name} 종료")
+            closed = True
+            break
+    if not args.purge:
+        if not closed:
+            raise CxError(f"창 없음: {window_name}", 3)
+        return
+    if not states:
+        if not closed:
+            raise CxError(f"창 없음: {window_name}", 3)
+        return
+    if not closed:
+        print(f"창 없음(이미 닫힘): {window_name}")
+    for state in states:
+        purge_state(state, session, name)
+        try:
+            os.rmdir(state.parent)
+        except OSError:
+            pass
+
+
+def notify(arguments: list[str]) -> None:
+    if not arguments:
+        return
+    raw = arguments[-1]
+    try:
+        payload = json.loads(raw)
+        state = os.environ.get("CX_STATE")
+        if state and isinstance(payload, dict) and payload.get("type") == "agent-turn-complete":
+            path = Path(state)
+            if (path / "meta.json").is_file():
+                record = json.dumps({"received_at": now_iso(), "payload": payload}, ensure_ascii=False)
+                with (path / "turns.jsonl").open("a", encoding="utf-8") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX)
+                    handle.write(record + "\n")
+                    handle.flush()
+    except BaseException:
+        pass
+    try:
+        command = json.loads(os.environ.get("CX_CHAIN_NOTIFY") or "[]")
+        if isinstance(command, list) and command and all(isinstance(item, str) for item in command):
+            environment = os.environ.copy()
+            # A chained cx must not log the same event or recursively chain itself.
+            environment.pop("CX_STATE", None)
+            environment.pop("CX_CHAIN_NOTIFY", None)
+            subprocess.Popen(
+                [*command, raw], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True, env=environment,
+            )
+    except BaseException:
+        pass
+
+
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("1 이상의 정수를 쓰세요")
+    return number
+
+
+def timeout_seconds(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise argparse.ArgumentTypeError("0 이상의 유한한 초를 쓰세요")
+    return number
+
+
+def parser() -> argparse.ArgumentParser:
+    cli = argparse.ArgumentParser(
+        prog="cx", usage="cx 명령 ...", add_help=False,
+        description="현재 tmux 세션에서 Codex 대화형 창을 열고 notify로 완료를 기다립니다.",
+        epilog=(
+            "start 옵션: --cd DIR --task FILE|- --model M --effort E --tier T\n"
+            "Codex 추가 옵션은 start의 -- 뒤에 전달합니다.\n"
+            "send/run의 FILE 생략 또는 -는 stdin입니다. wait/run의 --timeout 기본값은 3600초.\n"
+            "wait의 NNN 생략 시 마지막 작업, peek의 -n 기본값은 40줄입니다.\n"
+            "wait 이름...: 먼저 발생한 완료/승인 하나를 출력 (승인 종료코드 10). NNN은 이름 하나만.\n"
+            "같은 저장소를 여러 창에서 고칠 때는 cx start ... -- --worktree를 쓰세요.\n"
+            "예: cx start dev --task plan.md -- --no-alt-screen\n"
+            "    cx run dev next.md --timeout 600"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    cli.add_argument("-h", "--help", action="help", help="도움말 표시")
+    commands = cli.add_subparsers(title="명령", dest="command", required=True)
+    spec = commands.add_parser("start", help="이름 [옵션] [-- Codex 옵션]: 창 시작")
+    spec.add_argument("name", help="작업 이름")
+    spec.add_argument("--cd", metavar="DIR", help="작업 디렉터리")
+    spec.add_argument("--task", metavar="FILE|-", help="첫 작업 파일 또는 stdin")
+    spec.add_argument("--model", metavar="M", help="Codex 모델")
+    spec.add_argument("--effort", metavar="E", help="추론 강도")
+    spec.add_argument("--tier", metavar="T", help="서비스 등급")
+    spec.set_defaults(handler=start)
+    for command, handler, help_text in (
+        ("send", send, "이름 [FILE|-]: 작업 전달"),
+        ("run", run, "이름 [FILE|-] [--timeout 초]: 전달 후 완료 대기"),
+    ):
+        spec = commands.add_parser(command, help=help_text)
+        spec.add_argument("name", help="작업 이름")
+        spec.add_argument("file", nargs="?", help="작업 파일 (생략 또는 -: stdin)")
+        if command == "run":
+            spec.add_argument("--timeout", type=timeout_seconds, default=3600, metavar="초")
+        spec.set_defaults(handler=handler)
+    spec = commands.add_parser("wait", help="이름... [--timeout 초] 또는 이름 NNN: 완료/승인 대기")
+    spec.add_argument("names", nargs="+", metavar="이름", help="작업 이름들 또는 이름 NNN")
+    spec.add_argument("--timeout", type=timeout_seconds, default=3600, metavar="초")
+    spec.set_defaults(handler=wait)
+    spec = commands.add_parser("reset-thread", help="이름: 잘못 기록된 thread_id 초기화")
+    spec.add_argument("name", help="작업 이름")
+    spec.set_defaults(handler=reset_thread)
+    spec = commands.add_parser("peek", help="이름 [-n 줄수]: 화면 끝부분 확인")
+    spec.add_argument("name", help="작업 이름")
+    spec.add_argument("-n", dest="lines", type=positive_int, default=40, metavar="줄수")
+    spec.set_defaults(handler=peek)
+    spec = commands.add_parser("ls", help="창별 pane·작업 수·완료 수·생존 여부·상태")
+    spec.add_argument("--all", action="store_true", help="닫힌 창을 포함한 모든 기록과 주인 세션 상태")
+    spec.set_defaults(handler=list_companions)
+    spec = commands.add_parser(
+        "prune", help="[--yes]: 주인 세션이 끝나고 창이 닫힌 기록 정리 (기본은 미리보기)"
+    )
+    spec.add_argument("--yes", action="store_true", help="미리보기 대신 후보 기록 삭제")
+    spec.set_defaults(handler=prune)
+    spec = commands.add_parser("stop", help="이름 [--purge]: 창 닫기 (--purge: 기록 폴더도 삭제)")
+    spec.add_argument("name", help="작업 이름")
+    spec.add_argument("--purge", action="store_true", help="창을 닫고 해당 이름의 기록 폴더도 삭제")
+    spec.set_defaults(handler=stop)
+    spec = commands.add_parser("notify", help="JSON: 완료 알림 수신 (내부용)")
+    spec.add_argument("json", help="Codex 알림 JSON")
+    return cli
+
+
+def main(arguments: list[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if arguments is None else arguments)
+    if arguments and arguments[0] == "notify":
+        notify(arguments[1:])
+        return 0
+    codex_options = []
+    if arguments and arguments[0] == "start" and "--" in arguments:
+        split = arguments.index("--")
+        codex_options = arguments[split + 1:]
+        arguments = arguments[:split]
+    args = parser().parse_args(arguments)
+    args.codex_options = codex_options
+    try:
+        result = args.handler(args)
+        return result if isinstance(result, int) else 0
+    except CxError as error:
+        print(str(error), file=sys.stderr)
+        return error.code
+    except (OSError, ValueError) as error:
+        print(f"cx: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,3 @@
+interface:
+  display_name: "CX Tools"
+  short_description: "tmux에서 Codex 창과 작업 전달·완료 대기·기록을 관리합니다"

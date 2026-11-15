@@ -1,7 +1,7 @@
 # Repository instructions
 
 This repository owns `agents-writer`, `codebase-architecture`, `code-wright`,
-`dual-agent`, `finish-task`, `pr-writer`, `project-guide`, and `skill-reviewer`. Shared prose
+`cx-tools`, `dual-agent`, `finish-task`, `pr-writer`, `project-guide`, and `skill-reviewer`. Shared prose
 editing is defined in
 `references/prose-editing.md`; Humanizer's upstream source
 is the pinned `external/humanizer` submodule. Follow the authoring-language
