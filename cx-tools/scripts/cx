@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import uuid
 
 
 class CxError(Exception):
@@ -31,6 +32,7 @@ class Session:
     name: str
     key: str
     state_keys: tuple[str, ...]
+    socket_path: str
 
 
 @dataclass
@@ -48,7 +50,7 @@ class Metadata:
 
 @dataclass
 class ApprovalProbe:
-    request_id: str = ""
+    fingerprint: str = ""
     first_seen: str = ""
     observed_at: float = 0.0
 
@@ -107,9 +109,12 @@ def current_session() -> Session:
         raise CxError("tmux 밖입니다. tmux 세션 안에서 실행하세요", 2)
     result = tmux(
         "display-message", "-p", "-t", os.environ.get("TMUX_PANE", ""),
-        "#{session_name}\t#{session_grouped}\t#{session_group}",
+        "#{session_name}\t#{session_grouped}\t#{session_group}\t#{socket_path}",
     )
-    name, grouped, group = result.stdout.rstrip("\n").split("\t")
+    name, grouped, group, socket_path = result.stdout.rstrip("\n").split("\t")
+    if not socket_path:
+        raise CxError("tmux 소켓 경로를 확인할 수 없습니다")
+    socket_path = str(Path(socket_path).resolve())
     name = component(name)
     key = component(group) if grouped == "1" else name
     names = {name}
@@ -121,16 +126,43 @@ def current_session() -> Session:
             member, is_grouped, member_group = line.split("\t")
             if is_grouped == "1" and member_group == group:
                 names.add(component(member))
-    return Session(name, key, (key, *sorted(names - {key})))
+    return Session(name, key, (key, *sorted(names - {key})), socket_path)
 
 
-def session_state_path(session: str) -> Path:
+def session_state_path(session: str, socket_path: str | None = None) -> Path:
     root = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
-    return Path(root).expanduser().resolve() / "cx" / component(session)
+    path = Path(root).expanduser().resolve() / "cx"
+    if socket_path is not None:
+        server = hashlib.sha256(socket_path.encode("utf-8")).hexdigest()[:32]
+        path = path / "servers" / server
+    return path / component(session)
+
+
+def legacy_state_paths(session: Session, name: str) -> list[Path]:
+    return [session_state_path(key) / component(name) for key in session.state_keys]
+
+
+def legacy_belongs_to_server(state: Path, session: Session) -> bool:
+    try:
+        with metadata_file(state) as (_, meta):
+            return meta.owner.get("tmux_socket") == session.socket_path
+    except (CxError, OSError, ValueError):
+        return False
+
+
+def scoped_state_paths(session: Session, name: str) -> list[Path]:
+    return [
+        session_state_path(key, session.socket_path) / component(name)
+        for key in session.state_keys
+    ]
 
 
 def state_paths(session: Session, name: str) -> list[Path]:
-    return [session_state_path(key) / component(name) for key in session.state_keys]
+    legacy = [
+        path for path in legacy_state_paths(session, name)
+        if legacy_belongs_to_server(path, session)
+    ]
+    return scoped_state_paths(session, name) + legacy
 
 
 def state_path(session: Session, name: str) -> Path:
@@ -154,8 +186,16 @@ def recorded_states(session: Session) -> list[Path]:
     for key in session.state_keys:
         try:
             states.extend(sorted(
+                path for path in session_state_path(key, session.socket_path).iterdir()
+                if not path.is_symlink() and path.is_dir()
+            ))
+        except FileNotFoundError:
+            pass
+        try:
+            states.extend(sorted(
                 path for path in session_state_path(key).iterdir()
                 if not path.is_symlink() and path.is_dir()
+                and legacy_belongs_to_server(path, session)
             ))
         except FileNotFoundError:
             pass
@@ -284,11 +324,14 @@ def metadata_file(state: Path, *, create: bool = False, write: bool = False):
                         and isinstance(value.get("first_seen"), str)
                         and type(value.get("reported")) is bool
                         and isinstance(value.get("summary"), str)
+                        and type(value.get("active", True)) is bool
+                        and isinstance(value.get("fingerprint", key), str)
                         for key, value in meta.approvals.items()
                     )
                     or not isinstance(meta.owner, dict)
                     or not all(isinstance(meta.owner.get(key, ""), str) for key in (
-                        "session_id", "pid_started", "pane", "window", "recorded_at"
+                        "session_id", "pid_started", "pane", "window", "recorded_at",
+                        "tmux_socket",
                     ))
                     or type(meta.owner.get("pid", 0)) is not int
                 ):
@@ -337,7 +380,8 @@ def toml_string(value: str) -> str:
 
 
 def chain_notify_config() -> list[str]:
-    path = Path.home() / ".codex" / "config.toml"
+    root = os.environ.get("CODEX_HOME")
+    path = (Path(root).expanduser() if root else Path.home() / ".codex") / "config.toml"
     try:
         with path.open("rb") as handle:
             command = tomllib.load(handle).get("notify", [])
@@ -394,6 +438,7 @@ def start(args) -> None:
         meta.started_at = started_at
         meta.thread_id = ""
         meta.owner = capture_owner()
+        meta.owner["tmux_socket"] = session.socket_path
         if number is not None:
             meta.sent_at[f"{number:03d}"] = started_at
         save_metadata(handle, meta)
@@ -544,26 +589,43 @@ def approval_request(screen: str) -> str | None:
 
 def observe_approval(meta: Metadata, probe: ApprovalProbe) -> tuple[str, bool]:
     result = tmux("capture-pane", "-p", "-t", meta.pane_id, "-S", "-40", check=False)
-    request = approval_request(result.stdout) if result.returncode == 0 else None
-    if request is None:
-        probe.request_id = ""
+    if result.returncode != 0:
+        # A failed capture does not establish that the dialog disappeared.
         return "", False
-    # Include the task and pane so a later task can request the same command again.
+    request = approval_request(result.stdout)
+    if request is None:
+        probe.fingerprint = ""
+        for approval in meta.approvals.values():
+            approval["active"] = False
+        return "", False
     identity = f"{meta.pane_id}\n{meta.next_task - 1}\n{request}"
-    request_id = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:8]
+    fingerprint = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:8]
+    for key, approval in meta.approvals.items():
+        if approval.get("fingerprint", key) != fingerprint:
+            approval["active"] = False
+    active_id = next((
+        key for key, value in meta.approvals.items()
+        if value.get("active", True)
+        and value.get("fingerprint", key) == fingerprint
+    ), "")
+    request_id = active_id or fingerprint
     observed_at = time.monotonic()
-    if probe.request_id != request_id:
-        probe.request_id = request_id
+    if probe.fingerprint != fingerprint:
+        probe.fingerprint = fingerprint
         probe.first_seen = now_iso()
         probe.observed_at = observed_at
         return request_id, False
     if observed_at - probe.observed_at < 2:
         return request_id, False
-    if request_id not in meta.approvals:
+    if not active_id:
+        # Separate occurrences while concurrent waiters share the active event.
+        request_id = uuid.uuid4().hex
         meta.approvals[request_id] = {
             "first_seen": probe.first_seen,
             "reported": False,
             "summary": request[:200],
+            "active": True,
+            "fingerprint": fingerprint,
         }
     return request_id, True
 
@@ -622,7 +684,10 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                     else:
                         request_id, confirmed = observe_approval(meta, target.probe)
                         approval = meta.approvals.get(request_id)
-                        if approval is not None and approval["reported"]:
+                        if (
+                            approval is not None and approval.get("active", True)
+                            and approval["reported"]
+                        ):
                             # A previously confirmed request pauses even on wait's first scan.
                             paused = True
                         elif confirmed:
@@ -647,7 +712,7 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                     with metadata_file(target.state, write=True) as (handle, meta):
                         approval = meta.approvals[event.approval_id]
                         # Concurrent waiters must not report the same request twice.
-                        if approval["reported"]:
+                        if not approval.get("active", True) or approval["reported"]:
                             continue
                         approval["reported"] = True
                         save_metadata(handle, meta)
@@ -766,8 +831,9 @@ def list_companions(args) -> None:
                             needs_confirmation = True
                     if asdict(meta) != before:
                         save_metadata(handle, meta)
-            except CxError:
-                pass
+            except CxError as error:
+                if error.code == 3:
+                    status = f"기록 미연결 (cx adopt-legacy {name})"
             completed = sum(
                 isinstance(record.get("payload"), dict)
                 and record["payload"].get("type") == "agent-turn-complete"
@@ -804,18 +870,64 @@ def list_all_companions(session: Session) -> None:
             print(f"{state.name}  {window}  meta 오류")
 
 
-def check_purge_path(state: Path, session: Session, name: str) -> None:
+def adopt_legacy(args) -> None:
+    session = current_session()
+    name = component(args.name)
+    scoped = scoped_state_paths(session, name)
+    if any(path.exists() or path.is_symlink() for path in scoped):
+        raise CxError("서버별 기록이 이미 있습니다. 기존 기록과 합치지 않습니다")
+    allowed = legacy_state_paths(session, name)
+    if args.state:
+        selected = Path(args.state).expanduser().absolute()
+        if selected not in allowed:
+            raise CxError("현재 세션의 기존 기록 경로만 연결할 수 있습니다", 2)
+        candidates = [selected]
+    else:
+        candidates = [path for path in allowed if path.exists() or path.is_symlink()]
+    if not candidates:
+        raise CxError("연결할 기존 기록이 없습니다", 3)
+    if len(candidates) != 1:
+        raise CxError("기존 기록이 여러 개입니다. --state DIR로 선택하세요", 2)
+    state = candidates[0]
+    if state.is_symlink() or state.resolve() != state:
+        raise CxError("심볼릭 링크를 통한 기존 기록 연결은 거부합니다")
+    with metadata_file(state, write=True) as (handle, meta):
+        owner_socket = meta.owner.get("tmux_socket")
+        if owner_socket and owner_socket != session.socket_path:
+            raise CxError("다른 tmux 서버에 연결된 기록입니다")
+        if any(entry[0] == f"cx-{name}" for entry in windows(session)):
+            require_alive(meta, session)
+        meta.owner["tmux_socket"] = session.socket_path
+        save_metadata(handle, meta)
+    print(f"기존 기록 연결: {state}")
+
+
+def check_purge_path(
+    state: Path, session: Session, name: str, meta: Metadata | None = None
+) -> None:
+    scoped = state in scoped_state_paths(session, name)
+    legacy = state in legacy_state_paths(session, name)
     if (
-        state not in state_paths(session, name)
+        not (scoped or legacy)
         or state.is_symlink()
         or state.resolve() != state
         or (state.exists() and not state.is_dir())
     ):
         raise CxError(f"기록 삭제 거부: {state}")
+    if legacy:
+        # prune already holds this metadata lock; do not open a second lock.
+        belongs = (
+            meta.owner.get("tmux_socket") == session.socket_path
+            if meta is not None else legacy_belongs_to_server(state, session)
+        )
+        if not belongs:
+            raise CxError(f"다른 서버 또는 미연결 기록 삭제 거부: {state}")
 
 
-def purge_state(state: Path, session: Session, name: str) -> None:
-    check_purge_path(state, session, name)
+def purge_state(
+    state: Path, session: Session, name: str, meta: Metadata | None = None
+) -> None:
+    check_purge_path(state, session, name, meta)
     shutil.rmtree(state)
     print(f"기록 삭제: {state}")
 
@@ -846,7 +958,7 @@ def prune(args) -> int:
                     continue
                 if owner_status(meta.owner) != "끝남":
                     continue
-                purge_state(state, session, state.name)
+                purge_state(state, session, state.name, meta)
                 count += 1
         except (CxError, OSError, ValueError) as error:
             if args.yes:
@@ -855,7 +967,7 @@ def prune(args) -> int:
     if args.yes:
         for key in session.state_keys:
             try:
-                os.rmdir(session_state_path(key))
+                os.rmdir(session_state_path(key, session.socket_path))
             except OSError:
                 pass
         print(f"{count}개 삭제")
@@ -998,6 +1110,10 @@ def parser() -> argparse.ArgumentParser:
     spec = commands.add_parser("ls", help="창별 pane·작업 수·완료 수·생존 여부·상태")
     spec.add_argument("--all", action="store_true", help="닫힌 창을 포함한 모든 기록과 주인 세션 상태")
     spec.set_defaults(handler=list_companions)
+    spec = commands.add_parser("adopt-legacy", help="이름 [--state DIR]: 기존 기록을 현재 tmux 서버에 연결")
+    spec.add_argument("name", help="기존 작업 이름")
+    spec.add_argument("--state", metavar="DIR", help="그룹 세션에 기존 기록이 여러 개일 때 선택할 경로")
+    spec.set_defaults(handler=adopt_legacy)
     spec = commands.add_parser(
         "prune", help="[--yes]: 주인 세션이 끝나고 창이 닫힌 기록 정리 (기본은 미리보기)"
     )

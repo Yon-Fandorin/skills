@@ -73,7 +73,9 @@ progress comes from `wait`, not repeated calls to `peek`.
 skipping tasks already complete when the wait begins. If all are already
 complete, it prints their reports. Remove reported completions from the pending
 set before waiting again. Already reported approval requests pause the timeout
-while the dialog remains visible.
+while the dialog remains visible. An observed disappearance or replacement ends
+that occurrence; the same request appearing later produces a new alert. Dialog
+transitions that happen entirely between polls cannot be distinguished.
 
 Completion detection uses Codex's `agent-turn-complete` notify event. Approval
 detection recognizes English TUI dialog text and can miss a changed or localized
@@ -83,12 +85,20 @@ it clears the completion filter and does not restart Codex.
 
 ## State and cleanup
 
-State lives under `${XDG_STATE_HOME:-~/.local/state}/cx/SESSION/NAME`. Grouped tmux
-sessions share a namespace; existing member-session paths remain readable.
-Tasks and reports persist when a stopped name is reused. The notify override
-belongs to the launched Codex process and chains the notify command read from
-`~/.codex/config.toml` without editing that file. The helper currently reads
-this default path even when `CODEX_HOME` points elsewhere.
+New state lives under
+`${XDG_STATE_HOME:-~/.local/state}/cx/servers/SERVER_ID/SESSION/NAME`.
+`SERVER_ID` identifies the canonical tmux socket path. Grouped sessions on the
+same server share a namespace. Tasks and reports persist when a stopped name is
+reused. The launched Codex process chains notify from `$CODEX_HOME/config.toml`,
+or `~/.codex/config.toml` when `CODEX_HOME` is unset or empty, without editing it.
+
+Older unscoped records lack server identity and are not selected automatically.
+Before reusing an old name, confirm the record belongs to the current server
+and task, then run `adopt-legacy NAME`. If several group-member records match,
+select one with `--state DIR`. This tags the record in place, so a running
+companion can continue notifying its original path. It preserves tasks, reports,
+and the previous metadata format. Records already bound to another socket or
+conflicting with a new scoped record are rejected; no records are merged.
 
 Close only companions assigned to this task. `stop NAME` closes the window and
 keeps its records; `stop NAME --purge` also deletes that name's task and report
