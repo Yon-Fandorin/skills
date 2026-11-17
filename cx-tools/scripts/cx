@@ -45,14 +45,21 @@ class Metadata:
     sent_at: dict[str, str] = field(default_factory=dict)
     thread_id: str = ""
     approvals: dict[str, dict] = field(default_factory=dict)
+    questions: dict[str, dict] = field(default_factory=dict)
     owner: dict[str, str | int] = field(default_factory=dict)
 
 
 @dataclass
-class ApprovalProbe:
+class RequestProbe:
     fingerprint: str = ""
     first_seen: str = ""
     observed_at: float = 0.0
+
+
+@dataclass
+class QuestionRequest:
+    count: int
+    items: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -61,7 +68,8 @@ class WaitTarget:
     state: Path
     number: int
     sent_at: float
-    probe: ApprovalProbe = field(default_factory=ApprovalProbe)
+    probe: RequestProbe = field(default_factory=RequestProbe)
+    question_probe: RequestProbe = field(default_factory=RequestProbe)
 
 
 @dataclass
@@ -71,6 +79,7 @@ class WaitEvent:
     code: int
     occurred_at: float
     approval_id: str = ""
+    question_id: str = ""
 
 
 def now_iso() -> str:
@@ -328,6 +337,23 @@ def metadata_file(state: Path, *, create: bool = False, write: bool = False):
                         and isinstance(value.get("fingerprint", key), str)
                         for key, value in meta.approvals.items()
                     )
+                    or not isinstance(meta.questions, dict)
+                    or not all(
+                        isinstance(key, str) and isinstance(value, dict)
+                        and isinstance(value.get("first_seen"), str)
+                        and type(value.get("reported")) is bool
+                        and type(value.get("active")) is bool
+                        and isinstance(value.get("fingerprint"), str)
+                        and isinstance(value.get("context"), str)
+                        and type(value.get("count")) is int and value["count"] > 0
+                        and isinstance(value.get("items"), dict)
+                        and all(isinstance(index, str) and index.isdecimal()
+                                and 1 <= int(index) <= value["count"]
+                                and isinstance(body, str)
+                                for index, body in value["items"].items())
+                        and isinstance(value.get("body"), str)
+                        for key, value in meta.questions.items()
+                    )
                     or not isinstance(meta.owner, dict)
                     or not all(isinstance(meta.owner.get(key, ""), str) for key in (
                         "session_id", "pid_started", "pane", "window", "recorded_at",
@@ -347,6 +373,8 @@ def save_metadata(handle, meta: Metadata) -> None:
     data = asdict(meta)
     if data["owner"] == {}:
         del data["owner"]
+    if data["questions"] == {}:
+        del data["questions"]
     contents = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     handle.seek(0)
     handle.truncate()
@@ -567,6 +595,92 @@ APPROVAL_TITLE = re.compile(
 APPROVAL_CHOICE = re.compile(r"^[›❯>●\s]*(?:\d+[.)]\s*)?(Yes, |No, |Cancel this request)")
 ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
+QUESTION_COUNT = re.compile(r"^\?\s+([1-9]\d*)\s+questions?(?:\s*·\s*\d+s)?$")
+QUESTION_PROGRESS = re.compile(
+    r"^(?:([1-9]\d*) of ([1-9]\d*)|Question ([1-9]\d*)/([1-9]\d*)"
+    r"(?: \(\d+ unanswered\))?(?: · auto-resolves in .+)?)$"
+)
+QUESTION_FOOTER = re.compile(
+    r"^\S+\s+(?:to )?(?:submit|skip|main prompt|prev question|next question|"
+    r"queued messages|add notes|select|navigate)\b"
+)
+QUESTION_CHOICE = re.compile(r"^[›❯>●\s]*(?:[1-9]\d*)[.)]\s+\S")
+
+
+def question_body(lines: list[str]) -> str:
+    return "\n".join(
+        re.sub(r"^[›❯>●]\s*(?=\d+[.)])", "", value)
+        for value in lines
+        if value and value not in {"Type your answer", "Type your answer (optional)",
+                                   "Add notes", "Select an option to add notes"}
+    )
+
+
+def question_request(screen: str) -> QuestionRequest | None:
+    screen = ANSI_ESCAPE.sub("", screen)
+    lines = [re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line)
+             .strip(" \t│┃║╭╮╰╯┌┐└┘─━") for line in screen.splitlines()]
+    count = 0
+    items = {}
+    for index, line in enumerate(lines):
+        match = QUESTION_PROGRESS.fullmatch(line)
+        if not match:
+            continue
+        current, total = map(int, match.groups()[:2] if match[1] else match.groups()[2:])
+        if current > total:
+            continue
+        end = next((offset for offset in range(index + 1, len(lines))
+                    if QUESTION_PROGRESS.fullmatch(lines[offset])), len(lines))
+        footer = next((offset for offset in range(index + 1, end)
+                       if QUESTION_FOOTER.match(lines[offset])
+                       and "submit" in lines[offset]), None)
+        if footer is None or not any(
+            hint in " ".join(lines[footer:end])
+            for hint in ("skip", "main prompt", "question", "notes", "esc")
+        ):
+            continue
+        body = question_body(lines[index + 1:footer])
+        if body:
+            count = max(count, total)
+            items[str(current)] = body
+    if items:
+        return QuestionRequest(count, items)
+    # The async editor omits its progress row for a single question.
+    for footer in range(len(lines) - 1, -1, -1):
+        if not QUESTION_FOOTER.match(lines[footer]) or "submit" not in lines[footer]:
+            continue
+        hints = " ".join(lines[footer:])
+        if "skip" not in hints or "main prompt" not in hints:
+            continue
+        boundary = max((index for index in range(footer)
+                        if lines[index].startswith(("• ", "› "))
+                        and not QUESTION_CHOICE.match(lines[index])), default=-1)
+        anchor = next((index for index in range(boundary + 1, footer)
+                       if QUESTION_CHOICE.match(lines[index])
+                       or lines[index] == "Type your answer"), None)
+        if anchor is None:
+            # A typed freeform answer replaces the placeholder; the editor hints remain.
+            return QuestionRequest(1)
+        start = anchor
+        while start > boundary + 1 and not lines[start - 1]:
+            start -= 1
+        while start > boundary + 1 and lines[start - 1]:
+            start -= 1
+        body = question_body(lines[start:footer])
+        if body:
+            return QuestionRequest(1, {"1": body})
+    # Require the queue heading and its answer hint, not a question count quoted alone.
+    for index in range(len(lines) - 1, -1, -1):
+        if lines[index] != "• Queued follow-up inputs":
+            continue
+        for offset in range(index + 1, len(lines)):
+            match = QUESTION_COUNT.fullmatch(lines[offset])
+            if match and any(re.fullmatch(r"\S+ to answer", hint)
+                             for hint in lines[offset + 1:offset + 3]):
+                return QuestionRequest(int(match[1]))
+        break
+    return None
+
 
 def approval_request(screen: str) -> str | None:
     screen = ANSI_ESCAPE.sub("", screen)
@@ -587,7 +701,7 @@ def approval_request(screen: str) -> str | None:
     return None
 
 
-def observe_approval(meta: Metadata, probe: ApprovalProbe) -> tuple[str, bool]:
+def observe_approval(meta: Metadata, probe: RequestProbe) -> tuple[str, bool]:
     result = tmux("capture-pane", "-p", "-t", meta.pane_id, "-S", "-40", check=False)
     if result.returncode != 0:
         # A failed capture does not establish that the dialog disappeared.
@@ -626,6 +740,64 @@ def observe_approval(meta: Metadata, probe: ApprovalProbe) -> tuple[str, bool]:
             "summary": request[:200],
             "active": True,
             "fingerprint": fingerprint,
+        }
+    return request_id, True
+
+
+def observe_question(meta: Metadata, probe: RequestProbe) -> tuple[str, bool]:
+    # Scrollback may contain answered queue summaries; inspect only the visible pane.
+    result = tmux("capture-pane", "-p", "-t", meta.pane_id, check=False)
+    if result.returncode != 0:
+        return "", False
+    request = question_request(result.stdout)
+    if request is None:
+        probe.fingerprint = ""
+        for question in meta.questions.values():
+            question["active"] = False
+        return "", False
+    context = f"{meta.pane_id}\n{meta.next_task - 1}"
+    for question in meta.questions.values():
+        if question["context"] != context:
+            question["active"] = False
+    active_id = next((
+        key for key, value in meta.questions.items() if value["active"]
+    ), "")
+    question = meta.questions.get(active_id)
+    items = dict(request.items)
+    if question is not None and question["count"] == request.count:
+        items = {**question["items"], **items}
+    identity = f"{context}\n{request.count}\n" + json.dumps(
+        items, sort_keys=True, ensure_ascii=False
+    )
+    fingerprint = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:8]
+    if question is None or question["fingerprint"] != fingerprint:
+        active_id = ""
+    body = "\n\n".join(request.items[index] for index in sorted(request.items, key=int))
+    if active_id:
+        question["body"] = body
+    request_id = active_id or fingerprint
+    observed_at = time.monotonic()
+    if probe.fingerprint != fingerprint:
+        probe.fingerprint = fingerprint
+        probe.first_seen = now_iso()
+        probe.observed_at = observed_at
+        return request_id, False
+    if observed_at - probe.observed_at < 2:
+        return request_id, False
+    if not active_id:
+        # Keep a reported question active through replacement confirmation so wait stays paused.
+        for question in meta.questions.values():
+            question["active"] = False
+        request_id = uuid.uuid4().hex
+        meta.questions[request_id] = {
+            "first_seen": probe.first_seen,
+            "reported": False,
+            "active": True,
+            "fingerprint": fingerprint,
+            "context": context,
+            "count": request.count,
+            "items": items,
+            "body": body,
         }
     return request_id, True
 
@@ -696,6 +868,22 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                                 f"승인 대기: cx-{target.name} — {approval['summary']}",
                                 10, timestamp(approval["first_seen"]), request_id,
                             ))
+                        question_id, confirmed = observe_question(meta, target.question_probe)
+                        question = meta.questions.get(question_id)
+                        if question_id and any(
+                            value["active"] and value["reported"]
+                            and value["context"] == f"{meta.pane_id}\n{meta.next_task - 1}"
+                            for value in meta.questions.values()
+                        ):
+                            paused = True
+                        if confirmed and not question["reported"]:
+                            message = f"질문 대기: cx-{target.name}"
+                            if question["body"]:
+                                message += "\n" + question["body"]
+                            events.append(WaitEvent(
+                                target.name, message, 11, timestamp(question["first_seen"]),
+                                question_id=question_id,
+                            ))
                     if asdict(meta) != before:
                         save_metadata(handle, meta)
             except CxError as error:
@@ -706,15 +894,16 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                 ))
         if events:
             event = min(events, key=lambda item: item.occurred_at)
-            if event.approval_id:
+            if event.approval_id or event.question_id:
                 target = next(item for item in targets if item.name == event.name)
                 try:
                     with metadata_file(target.state, write=True) as (handle, meta):
-                        approval = meta.approvals[event.approval_id]
+                        request = (meta.questions[event.question_id] if event.question_id
+                                   else meta.approvals[event.approval_id])
                         # Concurrent waiters must not report the same request twice.
-                        if not approval.get("active", True) or approval["reported"]:
+                        if not request.get("active", True) or request["reported"]:
                             continue
-                        approval["reported"] = True
+                        request["reported"] = True
                         save_metadata(handle, meta)
                 except CxError as error:
                     if error.code != 3:
@@ -799,7 +988,8 @@ def list_companions(args) -> None:
         list_all_companions(session)
         return
     entries = [entry for entry in windows(session) if entry[0].startswith("cx-")]
-    probes = {entry[0]: ApprovalProbe() for entry in entries}
+    probes = {entry[0]: RequestProbe() for entry in entries}
+    question_probes = {entry[0]: RequestProbe() for entry in entries}
     for attempt in range(2):
         rows = []
         needs_confirmation = False
@@ -828,6 +1018,13 @@ def list_companions(args) -> None:
                         if confirmed:
                             status = "승인 대기"
                         elif request_id:
+                            needs_confirmation = True
+                        question_id, question_confirmed = observe_question(
+                            meta, question_probes[window_name]
+                        )
+                        if question_confirmed:
+                            status = "질문 대기"
+                        elif question_id:
                             needs_confirmation = True
                     if asdict(meta) != before:
                         save_metadata(handle, meta)
@@ -1069,7 +1266,8 @@ def parser() -> argparse.ArgumentParser:
             "Codex 추가 옵션은 start의 -- 뒤에 전달합니다.\n"
             "send/run의 FILE 생략 또는 -는 stdin입니다. wait/run의 --timeout 기본값은 3600초.\n"
             "wait의 NNN 생략 시 마지막 작업, peek의 -n 기본값은 40줄입니다.\n"
-            "wait 이름...: 먼저 발생한 완료/승인 하나를 출력 (승인 종료코드 10). NNN은 이름 하나만.\n"
+            "wait 이름...: 먼저 발생한 완료/승인/질문 하나를 출력. NNN은 이름 하나만.\n"
+            "종료코드: 완료 0, 승인 대기 10, 질문 대기 11, 창/상태 없음 3, 시간 초과 124.\n"
             "같은 저장소를 여러 창에서 고칠 때는 cx start ... -- --worktree를 쓰세요.\n"
             "예: cx start dev --task plan.md -- --no-alt-screen\n"
             "    cx run dev next.md --timeout 600"
@@ -1096,7 +1294,7 @@ def parser() -> argparse.ArgumentParser:
         if command == "run":
             spec.add_argument("--timeout", type=timeout_seconds, default=3600, metavar="초")
         spec.set_defaults(handler=handler)
-    spec = commands.add_parser("wait", help="이름... [--timeout 초] 또는 이름 NNN: 완료/승인 대기")
+    spec = commands.add_parser("wait", help="이름... [--timeout 초] 또는 이름 NNN: 완료/승인/질문 대기")
     spec.add_argument("names", nargs="+", metavar="이름", help="작업 이름들 또는 이름 NNN")
     spec.add_argument("--timeout", type=timeout_seconds, default=3600, metavar="초")
     spec.set_defaults(handler=wait)

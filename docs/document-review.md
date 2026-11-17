@@ -53,11 +53,11 @@
 | `code-wright/references/typescript-react-code-shape.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/scripts/validate_rust_test_layout.sh` | 실행 조건·결정적 검사·임시 파일·실패 판정 |
 | `docs/document-review.md` | 현재 목록의 누락·중복·절차와 저장소 지침의 일치 |
-| `cx-tools/README.md` | 설치·필수 환경·명령 예제·종료코드·승인 감지 한계·소켓별 기록·기존 기록 연결·CODEX_HOME과 검증 범위 |
-| `cx-tools/SKILL.md` | 호출 조건·실행 파일 경로·작업 범위·반복 승인 처리·서버별 기록·기존 기록 연결·소유권과 정리 기준 |
+| `cx-tools/README.md` | 설치·필수 환경·명령 예제·종료코드 11·승인/질문 화면 감지 한계·질문 수 변동과 답변 반영 확인·소켓별 기록·기존 기록 연결·CODEX_HOME과 검증 범위 |
+| `cx-tools/SKILL.md` | 호출 조건·실행 파일 경로·작업 범위·반복 승인/질문 처리·종료코드 11의 직접 답변/사용자 결정 분기·질문 수 변동·서버별 기록·기존 기록 연결·소유권과 정리 기준 |
 | `cx-tools/agents/openai.yaml` | 스킬 이름·표시·호출 정책의 일치 |
-| `cx-tools/scripts/cx` | tmux 소켓별 기록·작업 전달·완료 알림·승인 발생 구분·CODEX_HOME·기존 기록 연결·잠금과 삭제 계약 |
-| `cx-tools/scripts/tests/test_cx.py` | 반복·동시 승인 관찰·설정 경로·서버 간 격리·기존 기록 보존·복수 소켓과 그룹 세션의 실행·정리 |
+| `cx-tools/scripts/cx` | tmux 소켓별 기록·작업 전달·완료 알림·승인/질문의 probe·발생 구분·중복 억제·질문 수/본문 변경과 시간 제한 정지·CODEX_HOME·기존 기록 호환/연결·잠금과 삭제 계약 |
+| `cx-tools/scripts/tests/test_cx.py` | 반복·동시 승인/질문 관찰·화면 문자열과 인용 오인 방지·질문 수 증가/본문 변경 재알림·시간 제한 정지/재개·메타데이터 호환·설정 경로·서버 간 격리·기존 기록 보존·tmux 설치 시 복수 소켓/그룹 세션 실행·정리 |
 | `dual-agent/README.md` | 역할·두 호스트의 호출·설정·옵션·사전 조건·현재 문서 연결 |
 | `dual-agent/SKILL.md` | 명시적 호출 조건·설정 해석 순서·게이트 동작·외부 CLI 실행 규칙·에스컬레이션·완료 기준 |
 | `dual-agent/agents/openai.yaml` | 스킬 이름·표시·prompt·호출 정책의 일치 |

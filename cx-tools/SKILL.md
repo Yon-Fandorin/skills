@@ -2,7 +2,7 @@
 name: cx-tools
 description: >-
   Run and manage interactive Codex companions in tmux with cx, including task
-  handoff, completion waits, approval alerts, and companion cleanup. Use when
+  handoff, completion waits, approval and question alerts, and companion cleanup. Use when
   the user requests cx or a visible Codex companion, or continues an established
   cx workflow. Ordinary coding tasks alone do not select this workflow.
 ---
@@ -64,22 +64,35 @@ progress comes from `wait`, not repeated calls to `peek`.
 | --- | --- |
 | `0` | A turn finished. Read the report and verify the outcome; this code alone does not establish task success. |
 | `10` | An approval dialog was detected. Relay the request to the user, then resume `wait`. |
+| `11` | Questions are pending. Answer implementation details directly; ask the user when a decision requires their input. Then resume `wait`. |
 | `3` | The pane ended or the state disappeared. Inspect `ls --all` and, if the pane remains, `peek NAME -n 30`. |
 | `124` | The wait timed out; the companion continues running. Diagnose with `peek` or wait again. |
 | Other | Read stderr and resolve the failure before retrying. |
 
 `wait NAME` follows the latest submitted task; `wait NAME NNN` selects one task.
-`wait NAME1 NAME2 ...` reports the earliest new completion or approval event,
+`wait NAME1 NAME2 ...` reports the earliest new completion, approval, or question event,
 skipping tasks already complete when the wait begins. If all are already
 complete, it prints their reports. Remove reported completions from the pending
-set before waiting again. Already reported approval requests pause the timeout
-while the dialog remains visible. An observed disappearance or replacement ends
-that occurrence; the same request appearing later produces a new alert. Dialog
-transitions that happen entirely between polls cannot be distinguished.
+set before waiting again. Already reported approvals and questions pause the
+timeout while they remain visible. Question counts can change: a changed count
+or a new visible question body produces another alert. Returning to a known
+question page or moving the selection does not repeat the alert. An observed
+disappearance ends that occurrence; the same request appearing later produces a
+new alert. A replacement approval also produces a new alert. Dialog transitions
+that happen entirely between polls cannot be distinguished.
+
+Question alerts start with `질문 대기: cx-NAME`, followed by the currently visible
+question text and choices. A collapsed question queue produces only that first
+line. Use `peek NAME` or open the companion window to inspect it. Answer details
+through the companion's input UI or a follow-up with `send`; verify that the
+question was accepted and resume `wait`.
 
 Completion detection uses Codex's `agent-turn-complete` notify event. Approval
-detection recognizes English TUI dialog text and can miss a changed or localized
-dialog; inspect the pane when a wait appears stuck. `peek` is diagnostic.
+and question detection recognize English TUI dialog text and can miss a changed
+or localized dialog; inspect the pane when a wait appears stuck. Question
+detection uses only the visible pane, so hidden question bodies cannot be
+reported. Quoted questions alone in the transcript are not pending dialogs.
+`peek` is diagnostic.
 Use `reset-thread NAME` only after confirming the stored thread ID is wrong;
 it clears the completion filter and does not restart Codex.
 

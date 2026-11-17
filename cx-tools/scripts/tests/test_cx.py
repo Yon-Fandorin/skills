@@ -1,7 +1,8 @@
 """Exercise cx with temporary records and an isolated tmux server, without a model."""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
+from datetime import datetime, timezone
 import importlib.machinery
 import importlib.util
 import io
@@ -34,6 +35,9 @@ class RecordTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.session = cx.Session("test", "test", ("test",), "/tmp/cx-test.sock")
+        questions = patch.object(cx, "observe_question", return_value=("", False))
+        questions.start()
+        self.addCleanup(questions.stop)
 
     def state(self, name, owner=None):
         state = cx.state_path(self.session, name)
@@ -174,7 +178,7 @@ class RecordTests(unittest.TestCase):
             "1. Yes, proceed\n2. No, cancel\n"
         )
         meta = cx.Metadata(pane_id="%1", next_task=2)
-        first, second = cx.ApprovalProbe(), cx.ApprovalProbe()
+        first, second = cx.RequestProbe(), cx.RequestProbe()
         with (
             patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0, dialog, "")),
             patch.object(cx.time, "monotonic", side_effect=[0, 1, 3, 4]),
@@ -197,7 +201,7 @@ class RecordTests(unittest.TestCase):
             "1. Yes, proceed\n2. No, cancel\n"
         )
         meta = cx.Metadata(pane_id="%1", next_task=2)
-        first, second = cx.ApprovalProbe(), cx.ApprovalProbe()
+        first, second = cx.RequestProbe(), cx.RequestProbe()
         with (
             patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0, dialog, "")),
             patch.object(cx.time, "monotonic", side_effect=[0, 1, 3, 4]),
@@ -240,7 +244,7 @@ class RecordTests(unittest.TestCase):
             "first_seen": cx.now_iso(), "reported": True, "summary": "npm test",
         }})
         with patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 1, "", "failed")):
-            cx.observe_approval(meta, cx.ApprovalProbe())
+            cx.observe_approval(meta, cx.RequestProbe())
         self.assertNotIn("active", meta.approvals["event"])
 
     def test_notify_config_follows_codex_home_without_falling_back(self):
@@ -391,6 +395,430 @@ class RecordTests(unittest.TestCase):
         for value in ["-1", "nan", "inf"]:
             result = subprocess.run([sys.executable, str(SCRIPT), "wait", "task", "--timeout", value], capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
+
+
+def collapsed(count=1, countdown=""):
+    noun = "question" if count == 1 else "questions"
+    return f"• Queued follow-up inputs\n  ? {count} {noun}{countdown}\n    ⇧← to answer\n"
+
+
+EXPANDED = """
+  1 of 2
+
+  Which YAML field should be used?
+
+› 1. name (Recommended)
+  2. title
+  3. Other
+
+  enter submit   ⌃] skip   ⇧→ main prompt
+  ⇧← next question
+"""
+
+SECOND = """
+  2 of 2
+
+  Should the value be required?
+
+  1. Optional
+› 2. Required
+  3. Other
+
+  enter submit   ⌃] skip   ⇧→ prev question
+"""
+
+APPROVAL = """
+Would you like to run the following command?
+  python3 check.py
+› 1. Yes, proceed
+  2. No, and tell Codex what to do differently
+"""
+
+
+class QuestionScreenTests(unittest.TestCase):
+    def test_collapsed_singular_plural_and_arbitrary_counts(self):
+        for count in (1, 2, 12, 217):
+            with self.subTest(count=count):
+                request = cx.question_request(collapsed(count))
+                self.assertEqual(request.count, count)
+                self.assertEqual(request.items, {})
+
+    def test_countdown_does_not_change_request(self):
+        self.assertEqual(cx.question_request(collapsed(2, " · 20s")),
+                         cx.question_request(collapsed(2, " · 19s")))
+
+    def test_ansi_and_borders(self):
+        screen = "\n".join(f"│ \x1b[33m{line}\x1b[0m │" for line in collapsed(2).splitlines())
+        self.assertEqual(cx.question_request(screen).count, 2)
+
+    def test_remapped_answer_hint(self):
+        self.assertIsNotNone(cx.question_request(collapsed().replace("⇧←", "F12")))
+
+    def test_counts_and_queue_messages_alone_are_not_questions(self):
+        for screen in ("? 1 question", "? 2 questions\n⇧← to answer",
+                       "• Queued follow-up inputs\n↳ Follow up\n⇧← edit last queued message",
+                       collapsed(0), "> " + collapsed().replace("\n", "\n> "),
+                       "1 of 2\nA question with no input footer", APPROVAL):
+            with self.subTest(screen=screen):
+                self.assertIsNone(cx.question_request(screen))
+
+    def test_expanded_body_and_choices(self):
+        request = cx.question_request(EXPANDED)
+        self.assertEqual(request.count, 2)
+        self.assertEqual(request.items, {
+            "1": "Which YAML field should be used?\n1. name (Recommended)\n2. title\n3. Other"
+        })
+
+    def test_all_visible_questions_are_extracted(self):
+        request = cx.question_request(EXPANDED + SECOND)
+        self.assertEqual(set(request.items), {"1", "2"})
+        self.assertIn("2. Required", request.items["2"])
+
+    def test_selected_choice_does_not_change_identity(self):
+        moved = EXPANDED.replace("› 1.", "  1.").replace("  2. title", "› 2. title")
+        self.assertEqual(cx.question_request(EXPANDED), cx.question_request(moved))
+
+    def test_freeform_and_legacy_question_overlay(self):
+        screen = "Question 1/1 (1 unanswered)\nWhat value?\nType your answer (optional)\nenter to submit answer | esc to interrupt"
+        self.assertEqual(cx.question_request(screen).items, {"1": "What value?"})
+
+    def test_question_text_containing_submit_is_preserved(self):
+        screen = EXPANDED.replace("Which YAML field should be used?", "Should we submit the form?")
+        self.assertIn("Should we submit the form?", cx.question_request(screen).items["1"])
+
+    def test_single_async_question_has_no_progress_row(self):
+        screen = EXPANDED.replace("  1 of 2\n", "").replace("  ⇧← next question\n", "")
+        request = cx.question_request("• Previous assistant message\n\n" + screen)
+        self.assertEqual(request.count, 1)
+        self.assertTrue(request.items["1"].startswith("Which YAML field"))
+        self.assertNotIn("Previous assistant", request.items["1"])
+
+    def test_single_freeform_question(self):
+        screen = "What value?\n\nType your answer\n\nenter submit   ⌃] skip   ⇧→ main prompt"
+        self.assertEqual(cx.question_request(screen).items, {"1": "What value?"})
+
+    def test_typed_freeform_answer_still_counts_as_pending(self):
+        screen = "What value?\n\nUser is typing\n\nenter submit   ⌃] skip   ⇧→ main prompt"
+        self.assertEqual(cx.question_request(screen), cx.QuestionRequest(1))
+
+    def test_approval_detection_is_preserved(self):
+        self.assertIn("python3 check.py", cx.approval_request(APPROVAL))
+        self.assertIsNone(cx.approval_request(EXPANDED))
+
+    def test_quoted_question_sentences_and_dialogs_are_not_pending_input(self):
+        for screen in ('"Which YAML field should be used?"',
+                       '"Would you like to run the following command?"',
+                       '\n'.join('> ' + line for line in EXPANDED.splitlines()),
+                       '\n'.join('> ' + line for line in APPROVAL.splitlines())):
+            with self.subTest(screen=screen):
+                self.assertIsNone(cx.question_request(screen))
+                self.assertIsNone(cx.approval_request(screen))
+
+
+class FakeClock:
+    def __init__(self):
+        self.elapsed = 0.0
+
+    def monotonic(self):
+        return self.elapsed
+
+    def time(self):
+        return 1_800_000_000 + self.elapsed
+
+    def iso(self):
+        return datetime.fromtimestamp(self.time(), timezone.utc).isoformat()
+
+    def sleep(self, seconds):
+        self.elapsed += seconds
+        if self.elapsed > 50:
+            raise AssertionError("wait did not finish within the fixture timeline")
+
+
+class QuestionCompanionTests(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.clock = FakeClock()
+        self.screen = collapsed()
+        self.approval_screen = ""
+        self.session = cx.Session("test", "test", ("test",), "/tmp/cx-test.sock")
+        for name, replacement in (("monotonic", self.clock.monotonic),
+                                  ("time", self.clock.time), ("sleep", self.clock.sleep)):
+            self.stack.enter_context(patch.object(cx.time, name, replacement))
+        for name, replacement in (("current_session", lambda: self.session),
+                                  ("state_path", lambda session, name: self.root / name),
+                                  ("pane_alive", lambda meta, session: True),
+                                  ("now_iso", self.clock.iso), ("tmux", self.capture)):
+            self.stack.enter_context(patch.object(cx, name, replacement))
+        self.make_state("dev")
+
+    def capture(self, *args, **kwargs):
+        # Any accidental process launch or input delivery fails the offline tests.
+        self.assertEqual(args[0], "capture-pane")
+        screen = self.approval_screen if "-S" in args else self.screen
+        if callable(screen):
+            screen = screen()
+        return subprocess.CompletedProcess(args, 0, screen, "")
+
+    def make_state(self, name):
+        state = self.root / name
+        with cx.metadata_file(state, create=True) as (handle, meta):
+            meta.pane_id = "%1"
+            meta.window_name = f"cx-{name}"
+            meta.started_at = self.clock.iso()
+            meta.next_task = 2
+            meta.sent_at = {"001": self.clock.iso()}
+            cx.save_metadata(handle, meta)
+        return state
+
+    def meta(self, name="dev"):
+        with cx.metadata_file(self.root / name) as (_, meta):
+            return meta
+
+    def completion_at(self, seconds):
+        def completion(*args):
+            return ("done", self.clock.time()) if self.clock.elapsed >= seconds else None
+        self.stack.enter_context(patch.object(cx, "find_completion_event", completion))
+
+    def test_wait_reports_question_after_confirmation(self):
+        events = cx.wait_for(["dev"], None, 10)
+        self.assertEqual((events[0].code, events[0].message), (11, "질문 대기: cx-dev"))
+        self.assertEqual(self.clock.elapsed, 2)
+
+    def test_wait_outputs_every_visible_question_and_choice(self):
+        self.screen = EXPANDED + SECOND
+        event = cx.wait_for(["dev"], None, 10)[0]
+        self.assertEqual(event.code, 11)
+        self.assertIn("Which YAML field", event.message)
+        self.assertIn("Should the value", event.message)
+        self.assertIn("2. Required", event.message)
+
+    def test_reported_question_pauses_timeout_across_wait_invocations(self):
+        cx.wait_for(["dev"], None, 10)
+        self.completion_at(12)
+        event = cx.wait_for(["dev"], None, 0)[0]
+        self.assertEqual(event.code, 0)
+        self.assertGreaterEqual(self.clock.elapsed, 12)
+
+    def test_growth_reports_again_but_same_set_does_not(self):
+        cx.wait_for(["dev"], None, 10)
+        self.screen = collapsed(2)
+        event = cx.wait_for(["dev"], None, 10)[0]
+        self.assertEqual(event.code, 11)
+        self.assertEqual(sorted(q["count"] for q in self.meta().questions.values()), [1, 2])
+        self.completion_at(12)
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 0)
+
+    def test_growth_remains_paused_during_confirmation(self):
+        cx.wait_for(["dev"], None, 10)
+        self.screen = collapsed(2)
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 11)
+
+    def test_count_can_drop_and_grow_again(self):
+        for count in (1, 2, 1, 2):
+            self.screen = collapsed(count)
+            self.assertEqual(cx.wait_for(["dev"], None, 10)[0].code, 11)
+        self.assertEqual(len(self.meta().questions), 4)
+
+    def test_new_visible_bodies_report_but_known_pages_do_not(self):
+        self.screen = collapsed(2)
+        cx.wait_for(["dev"], None, 10)
+        self.screen = EXPANDED
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 11)
+        self.screen = SECOND
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 11)
+        self.screen = lambda: EXPANDED if self.clock.elapsed < 8 else SECOND
+        self.completion_at(12)
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 0)
+        record = next(q for q in self.meta().questions.values() if q["active"])
+        self.assertEqual(set(record["items"]), {"1", "2"})
+        self.assertEqual(len(self.meta().questions), 3)
+
+    def test_new_page_report_includes_only_currently_visible_body(self):
+        self.screen = EXPANDED
+        cx.wait_for(["dev"], None, 10)
+        self.screen = SECOND
+        event = cx.wait_for(["dev"], None, 0)[0]
+        self.assertEqual(event.code, 11)
+        self.assertIn("Should the value", event.message)
+        self.assertNotIn("Which YAML field", event.message)
+
+    def test_collapsing_a_reported_question_does_not_alert_again(self):
+        self.screen = EXPANDED
+        cx.wait_for(["dev"], None, 10)
+        self.screen = collapsed(2)
+        self.completion_at(8)
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 0)
+        self.assertEqual(len(self.meta().questions), 1)
+
+    def test_disappearance_and_reappearance_create_a_new_occurrence(self):
+        first = cx.wait_for(["dev"], None, 10)[0]
+        self.screen = "Working"
+        with self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["dev"], None, 0)
+        self.assertEqual(raised.exception.code, 124)
+        self.screen = collapsed()
+        second = cx.wait_for(["dev"], None, 10)[0]
+        self.assertEqual(second.code, 11)
+        self.assertNotEqual(first.question_id, second.question_id)
+        self.assertFalse(self.meta().questions[first.question_id]["active"])
+        self.assertTrue(self.meta().questions[second.question_id]["active"])
+
+    def test_two_probes_share_one_new_question_occurrence(self):
+        meta = self.meta()
+        first, second = cx.RequestProbe(), cx.RequestProbe()
+        cx.observe_question(meta, first)
+        self.clock.sleep(1)
+        cx.observe_question(meta, second)
+        self.clock.sleep(2)
+        first_id, first_confirmed = cx.observe_question(meta, first)
+        second_id, second_confirmed = cx.observe_question(meta, second)
+        self.assertTrue(first_confirmed)
+        self.assertTrue(second_confirmed)
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(len(meta.questions), 1)
+
+    def test_concurrent_waiter_claim_suppresses_a_duplicate_question_alert(self):
+        save = cx.save_metadata
+        claimed = []
+
+        def concurrent_claim(handle, meta):
+            # Another waiter claims the confirmed occurrence before this waiter re-locks it.
+            if not claimed and meta.questions:
+                request_id, question = next(iter(meta.questions.items()))
+                question["reported"] = True
+                claimed.append(request_id)
+            save(handle, meta)
+
+        self.completion_at(8)
+        with patch.object(cx, "save_metadata", side_effect=concurrent_claim):
+            self.assertEqual(cx.wait_for(["dev"], None, 10)[0].code, 0)
+        self.assertEqual(len(claimed), 1)
+        self.assertTrue(self.meta().questions[claimed[0]]["reported"])
+
+    def test_two_probes_share_a_replacement_question_occurrence(self):
+        cx.wait_for(["dev"], None, 10)
+        meta = self.meta()
+        self.screen = collapsed(2)
+        first, second = cx.RequestProbe(), cx.RequestProbe()
+        cx.observe_question(meta, first)
+        cx.observe_question(meta, second)
+        self.clock.sleep(2)
+        first_id, first_confirmed = cx.observe_question(meta, first)
+        second_id, second_confirmed = cx.observe_question(meta, second)
+        self.assertTrue(first_confirmed)
+        self.assertTrue(second_confirmed)
+        self.assertEqual(first_id, second_id)
+        self.assertEqual(len(meta.questions), 2)
+        self.assertEqual(sum(q["active"] for q in meta.questions.values()), 1)
+
+    def test_failed_capture_preserves_the_active_occurrence_and_probe(self):
+        event = cx.wait_for(["dev"], None, 10)[0]
+        meta = self.meta()
+        probe = cx.RequestProbe(fingerprint=meta.questions[event.question_id]["fingerprint"])
+        before = cx.asdict(meta)
+        with patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 1, "", "failed")):
+            self.assertEqual(cx.observe_question(meta, probe), ("", False))
+        self.assertEqual(cx.asdict(meta), before)
+        self.assertEqual(probe.fingerprint, meta.questions[event.question_id]["fingerprint"])
+
+    def test_same_question_in_a_new_task_is_a_new_occurrence(self):
+        first = cx.wait_for(["dev"], None, 10)[0]
+        with cx.metadata_file(self.root / "dev", write=True) as (handle, meta):
+            meta.next_task = 3
+            meta.sent_at["002"] = self.clock.iso()
+            cx.save_metadata(handle, meta)
+        second = cx.wait_for(["dev"], None, 10)[0]
+        self.assertNotEqual(first.question_id, second.question_id)
+
+    def test_changed_visible_question_with_same_count_reports_again(self):
+        self.screen = EXPANDED.replace("1 of 2", "1 of 1")
+        cx.wait_for(["dev"], None, 10)
+        self.screen = self.screen.replace("Which YAML field should be used?", "Which key?")
+        event = cx.wait_for(["dev"], None, 10)[0]
+        self.assertEqual(event.code, 11)
+        self.assertIn("Which key?", event.message)
+
+    def test_disappearance_resumes_timeout(self):
+        cx.wait_for(["dev"], None, 10)
+        self.screen = lambda: collapsed() if self.clock.elapsed < 8 else "Working"
+        with self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["dev"], None, 3)
+        self.assertEqual(raised.exception.code, 124)
+        self.assertGreaterEqual(self.clock.elapsed, 11)
+
+    def test_transient_question_is_not_confirmed(self):
+        self.screen = lambda: collapsed() if self.clock.elapsed < 2 else "Working"
+        self.completion_at(4)
+        self.assertEqual(cx.wait_for(["dev"], None, 10)[0].code, 0)
+        self.assertEqual(self.meta().questions, {})
+
+    def test_multi_target_wait_identifies_question_window(self):
+        self.make_state("other")
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            code = cx.wait(argparse.Namespace(names=["dev", "other"], timeout=10))
+        self.assertEqual(code, 11)
+        self.assertEqual(out.getvalue(), "[cx-dev]\n질문 대기: cx-dev\n")
+        self.assertFalse(next(iter(self.meta("other").questions.values()))["reported"])
+
+    def test_run_propagates_question_exit_code(self):
+        with patch.object(cx, "send_task", return_value=1) as send, patch("sys.stdout", io.StringIO()) as out:
+            code = cx.run(argparse.Namespace(name="dev", file="task.md", timeout=10))
+        send.assert_called_once_with("dev", "task.md")
+        self.assertEqual(code, 11)
+        self.assertEqual(out.getvalue(), "질문 대기: cx-dev\n")
+
+    def test_ls_reports_questions_without_acknowledging_them(self):
+        with patch.object(cx, "windows", return_value=[("cx-dev", "@1", "%1", True)]), patch("sys.stdout", io.StringIO()) as out:
+            cx.list_companions(argparse.Namespace(all=False))
+        self.assertIn("질문 대기", out.getvalue())
+        self.assertFalse(next(iter(self.meta().questions.values()))["reported"])
+        self.assertEqual(cx.wait_for(["dev"], None, 10)[0].code, 11)
+
+    def test_approval_exit_code_and_timeout_pause_are_preserved(self):
+        self.screen = "Working"
+        self.approval_screen = APPROVAL
+        self.assertEqual(cx.wait_for(["dev"], None, 10)[0].code, 10)
+        self.completion_at(12)
+        self.assertEqual(cx.wait_for(["dev"], None, 0)[0].code, 0)
+
+    def test_dead_pane_returns_three(self):
+        with patch.object(cx, "pane_alive", return_value=False), self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["dev"], None, 10)
+        self.assertEqual(raised.exception.code, 3)
+
+    def test_old_metadata_without_questions_is_readable(self):
+        path = self.root / "dev" / "meta.json"
+        data = json.loads(path.read_text())
+        data.pop("questions", None)
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.meta().questions, {})
+
+    def test_empty_questions_preserve_legacy_metadata_shape(self):
+        path = self.root / "dev" / "meta.json"
+        original = path.read_text()
+        self.assertNotIn("questions", json.loads(original))
+        with cx.metadata_file(path.parent, write=True) as (handle, meta):
+            cx.save_metadata(handle, meta)
+        self.assertEqual(path.read_text(), original)
+
+    def test_invalid_question_metadata_is_rejected_without_overwriting(self):
+        cx.wait_for(["dev"], None, 10)
+        path = self.root / "dev" / "meta.json"
+        valid = json.loads(path.read_text())
+        for field, value in [("count", True), ("count", 0), ("active", "yes"),
+                             ("reported", 1), ("items", {"0": "invalid"}),
+                             ("items", {"2": "outside count"}), ("body", [])]:
+            with self.subTest(field=field, value=value):
+                data = json.loads(json.dumps(valid))
+                next(iter(data["questions"].values()))[field] = value
+                original = json.dumps(data)
+                path.write_text(original)
+                with self.assertRaises(cx.CxError):
+                    self.meta()
+                self.assertEqual(path.read_text(), original)
 
 
 @unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")

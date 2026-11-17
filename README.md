@@ -12,7 +12,7 @@
 | [Finish Task](finish-task/SKILL.md) | 완료한 작업의 부산물 정리와 최종 기록 정비 | `$finish-task` |
 | [Skill Reviewer](skill-reviewer/README.md) | 독립 에이전트의 스킬 구조·검증 근거 검토 | `$skill-reviewer` |
 | [Dual Agent](dual-agent/README.md) | Claude와 Codex의 설계·구현·교차 검수 | `$dual-agent` |
-| [CX Tools](cx-tools/README.md) | tmux의 Codex 창·작업 전달·완료 및 승인 대기·기록 정리 | `$cx-tools` |
+| [CX Tools](cx-tools/README.md) | tmux의 Codex 창·작업 전달·완료·승인·질문 대기·기록 정리 | `$cx-tools` |
 
 Project Guide는 프로젝트 지침·관리 체계를 정리할 때 자동 선택될 수 있다. 목적·산출물·작업 흐름을 확인하고 근거가 있는 유형의 지침만 적용한다. 유형이 불확실하면 추측한 기여 규칙은 넣지 않고, 필요한 결정만 질문한다. 유형별 작성법은 별도 참조로 확장한다. 결과물은 프레시 컨텍스트 에이전트의 검수를 받고, 실질적인 개선사항을 반영한 최종본에 미해결 지적이 없어야 완료한다. AGENTS.md 작성·검토는 Agents Writer로 연결한다. Git을 쓰는 프로젝트에서는 PR을 드래프트로 생성하며, CI/CD 추가·활성화·확대는 사용자가 명시적으로 승인한 범위에서만 진행한다.
 
