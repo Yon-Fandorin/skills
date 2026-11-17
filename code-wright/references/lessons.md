@@ -14,6 +14,10 @@ Compare the caller obligations an abstraction removes with the interface and
 coupling it adds. Preserve independently changing policies and retain an existing
 structure when no observed cost justifies changing it.
 
+A readability pass requires reading the affected flow and identifying concrete
+reader difficulty. Formatter output and violation counts do not establish that
+declaration order, grouping, expressions, and names are clear.
+
 ## Language and framework boundaries
 
 Keep the implementation and review workflow independent of language and framework.

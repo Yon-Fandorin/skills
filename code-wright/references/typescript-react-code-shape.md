@@ -2,6 +2,8 @@
 
 Use existing compiler settings and nearby feature code as the style authority. Name the maintenance cost a change removes; reduced line count alone is not a design result.
 
+For React/TSX reading flow, read [React Readability](react-readability.md).
+
 ## Request And Type Ownership
 
 Before creating a client wrapper, inspect existing request owners and their observable policies. Share mechanics when current callers' obligations decrease enough to justify the added interface and coupling. Different decoding, authentication, cancellation, or error contracts may warrant separate clients; compare the cost of a policy adapter with keeping those clients local. Keep independently changing protocol decisions with their owners.
@@ -18,6 +20,6 @@ A view extraction should keep render inputs and event callbacks small, and leave
 
 ## Refactor Check
 
-Verify affected request methods, headers, payloads, decoded results, and error messages remain equivalent. Run the existing TypeScript/build gate, then inspect affected UI actions and states in the browser. Compare external behavior rather than testing helper names or the new file layout.
+Verify affected request methods, headers, payloads, decoded results, and error messages remain equivalent. Run the existing TypeScript/build gate, then inspect affected UI actions and states in a headless browser; do not open visible browser windows. Compare external behavior rather than testing helper names or the new file layout.
 
 Sources: AI Hero [codebase-design](https://www.aihero.dev/skills-codebase-design) for deletion, interface, and locality tests; [TypeScript indexed access](https://www.typescriptlang.org/docs/handbook/2/indexed-access-types.html) for shape dependencies.

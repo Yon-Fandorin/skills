@@ -45,6 +45,9 @@ Inspect imports, types/schemas/conversions, related operations, helpers, and tes
 a correct directory does not settle this pass. Keep local conventions when they
 provide a clear reading flow.
 
+Use [React Readability](react-readability.md) for React/TSX reading flow and
+[Python Code Shape](python-code-shape.md#python-readability) for Python expressions.
+
 ## Review Result
 
 Separate required corrections from optional tidying. Each placement or order

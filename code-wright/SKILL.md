@@ -38,8 +38,9 @@ When the user explicitly asks to configure Code Wright, run the same setup wheth
 - **Code placement:** Read [references/code-placement-review.md](references/code-placement-review.md) when assigning new behavior to an owner, moving code or tests, or reviewing file placement, declaration order, or readability.
 - **Repository profile:** Read [references/repository-language-profile.md](references/repository-language-profile.md) when `.codewright.toml` exists, first-use setup is offered, or the task creates or changes it. Missing approval settings default to `ask`.
 - **CLI structure:** Read [references/cli-project-structure.md](references/cli-project-structure.md) when changing CLI topology, command dispatch, CLI test placement, or a CLI application's runtime mode, lifecycle, or platform boundaries.
-- **Python code shape:** Read [references/python-code-shape.md](references/python-code-shape.md) when changing Python mappings passed between owners, validation code, or persistence interfaces.
+- **Python code shape:** Read [references/python-code-shape.md](references/python-code-shape.md) for Python contracts, persistence, or readability.
 - **TypeScript/React code shape:** Read [references/typescript-react-code-shape.md](references/typescript-react-code-shape.md) when changing client request helpers, API types, component props, or UI orchestration.
+- **React readability:** Read [references/react-readability.md](references/react-readability.md) for React/TSX reading flow, types, or imports.
 - **Rust:** Read [references/rust-contribution-rules.md](references/rust-contribution-rules.md) when the changed target is Rust.
 - **Axum:** Read [references/axum-api-boundaries.md](references/axum-api-boundaries.md) when changing Axum handlers, extractors, middleware, request DTOs, or API schemas.
 - **Svelte/SvelteKit:** Read [references/svelte-component-boundaries.md](references/svelte-component-boundaries.md) when changing Svelte components, reactivity, SvelteKit data loading, form actions, or rendering boundaries.
