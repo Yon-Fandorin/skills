@@ -43,12 +43,12 @@
 | `code-wright/references/axum-api-boundaries.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/references/cli-project-structure.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/references/code-placement-review.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
-| `code-wright/references/default-contribution-rules.md` | 공통 가독성·기존 파일의 범위·빈 줄·이름·상수·선언 이동·추출 안전성·검증 |
+| `code-wright/references/default-contribution-rules.md` | 주석·API 요약의 구 형태와 저장소 지침 우선순위·lint 필수 문서의 정보·공통 가독성·기존 파일의 범위·빈 줄·이름·상수·선언 이동·추출 안전성·검증 |
 | `code-wright/references/lessons.md` | 재사용할 판단 기준·근거 범위; 특정 사례·실행 이력 제외 |
 | `code-wright/references/python-code-shape.md` | Python 계약·표현식·대입·호출·SQL·예외 원인의 비밀값 보호·공통 가독성 연결 |
 | `code-wright/references/react-readability.md` | React/TSX 고유 선언 의존성·훅·타입·JSX·import·공통 가독성 연결 |
 | `code-wright/references/repository-language-profile.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
-| `code-wright/references/rust-contribution-rules.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
+| `code-wright/references/rust-contribution-rules.md` | rustdoc에 공통 주석 형식 적용·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/references/svelte-component-boundaries.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/references/typescript-react-code-shape.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/scripts/validate_rust_test_layout.sh` | 실행 조건·결정적 검사·임시 파일·실패 판정 |

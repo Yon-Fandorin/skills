@@ -4,7 +4,7 @@ Read this reference only when the changed target is Rust. Repository authorities
 
 ## Documentation And Tests
 
-- Use concise noun or phrase forms for field and variant documentation when that matches the repository's established rustdoc style.
+- Apply the [default phrase form](default-contribution-rules.md#comments-and-documentation) to rustdoc for fields, variants, and constants and to function and method summaries.
 - Document public modules, types, fields, variants, functions, and associated methods unless the repository deliberately uses a different public-documentation policy.
 - Re-audit public documentation whenever Rust code moves or splits across files.
 - When the repository uses situation/result comments above tests, place them immediately above the test's complete attribute block and avoid repeating the function name.

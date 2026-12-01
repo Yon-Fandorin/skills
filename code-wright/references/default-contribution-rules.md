@@ -6,22 +6,22 @@ Use these rules only where the consuming repository is silent. Repository-scoped
 
 - Write comments, API documentation, and test descriptions in the language selected for each surface by governing user or repository instructions and `.codewright.toml`. Use English only for a surface with no selected language. The English example below illustrates phrasing, not a language override.
 - Explain intent, constraints, or invariants concretely enough to name the subject, boundary, and deciding condition. Do not label behavior with abstract qualities.
-- Keep line comments short and move detailed context to maintained documentation.
-- Document public APIs at the level expected by the target language and repository. Do not add comments that merely restate identifiers or syntax.
+- Use concise noun or action phrases without a final period for code comments, including line comments, and for API summaries and field or value descriptions. In Korean, use nominal endings such as `조회할 프로젝트`. Use full sentences for explanations that need more than one sentence, such as the reasoning behind a constraint. Keep detailed context in maintained documentation. Follow governing repository instructions that require full sentences. Existing sentence-form comments alone leave the phrase default in effect.
+- Document public APIs at the level expected by the target language and repository. Avoid comments that simply restate identifiers or syntax. When a lint requires documentation for every public item, say what the name leaves open, such as units, valid ranges, what an absent value means, who produces or consumes it, or what invariant holds. If a required entry has no additional detail to convey, use the shortest accurate noun phrase. Explain semantics shared by several fields once in the type documentation. Assess the information each entry gives the reader independently of whether the lint passes.
 - When code moves, update documentation and tests that name its old owner or path.
 
 Preferred:
 
 ```rust
-// Resource kind and version
-pub kind: KindRef,
+/// Request timeout in milliseconds
+pub timeout: u64,
 ```
 
 Avoid:
 
 ```rust
-// This field contains the resource kind and version.
-pub kind: KindRef,
+/// This field contains the timeout.
+pub timeout: u64,
 ```
 
 ## Modules And Ownership
