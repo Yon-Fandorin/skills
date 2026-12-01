@@ -114,3 +114,6 @@
 | `skill-reviewer/agents/openai.yaml` | 스킬 이름·표시·prompt·호출 정책의 일치 |
 | `skill-reviewer/references/exemplars.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `skill-reviewer/references/review-criteria.md` | 작성·호출·실패 사례·검증 근거·비교 주장·판정 기준과 출처 |
+| `tools/README.md` | 설치 경로·tmux 세션별 상태 경로·질문 감지와 답변의 한계·종료코드·오프라인 검증 범위 |
+| `tools/cx` | tmux 창과 작업 전달·완료 알림·상태 잠금과 기록 삭제·승인 및 질문 감지·중복 알림과 시간 제한 |
+| `tools/test_cx.py` | 화면 fixture·질문 집합 변경과 중복 억제·시간 제한·종료코드·작업 파일 참조의 전달 |
