@@ -22,6 +22,7 @@ Read this reference only when the changed target is Rust. Repository authorities
 - For a new or deliberately reorganized source unit-test namespace that needs private access, use the owning module's `tests/mod.rs`. Declare `#[cfg(test)] mod tests;` after production declarations and re-exports. This does not apply to Cargo integration-test helpers: nested helpers such as `tests/common/mod.rs` avoid direct integration-target discovery and remain appropriate.
 - Keep module entry files focused on module documentation, declarations, and deliberate re-exports regardless of which supported file layout owns the entry.
 - Put private behavior on an owning type when that owner is clear. Keep a free function when it is the idiomatic local helper or the intentional API.
+- A sibling module's inherent `impl` that adds a different concern triggers a [responsibility-boundary check](../SKILL.md#responsibility-boundaries). Splitting cohesive operations across child files by concern and using `#[cfg(...)]` or platform-specific `impl` blocks are normal Rust patterns.
 - Declare implementation modules private by default. Declare items used by other modules as `pub` when the module boundary enforces the intended visibility. Keep items used only within their own module private. Use `pub(super)`, `pub(crate)`, or `pub(in ...)` only when the item needs a narrower scope than the module boundary provides.
 
 ## Verification

@@ -18,6 +18,10 @@ A readability pass requires reading the affected flow and identifying concrete
 reader difficulty. Formatter output and violation counts do not establish that
 declaration order, grouping, expressions, and names are clear.
 
+A rule about where methods may live can move mixed responsibilities without
+separating them. Use the operation's callers and dependency direction to decide
+which concept owns it.
+
 ## Language and framework boundaries
 
 Keep the implementation and review workflow independent of language and framework.
