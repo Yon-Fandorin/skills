@@ -54,9 +54,9 @@ Review changed code in context, following repository conventions.
 - Read each affected file top to bottom, including nested bodies; fix concrete reading difficulties.
 - Do not drive the pass with counting scripts or report counts as readability evidence.
 - In files predating the branch, limit readability-only edits to order, spacing, names, and expressions unless broader changes are requested.
-- In longer bodies, separate logical steps, completed guards or blocks, and a final return after other work with one blank line.
+- Separate logical steps, completed guards or blocks, and a final return after other work with one blank line when the break helps a reader see where one step ends.
 - Keep values with their guards, conditions with their actions, and construction with immediate use.
-- Keep bodies of three statements or fewer free of blank lines.
+- A short body of three statements or fewer may stay compact when its statements read as one step. This is a readability judgment, not a ban: keep a blank line, such as before a final return, when it makes the flow easier to follow.
 - Separate top-level declarations with one blank line unless repository tooling requires otherwise.
 - Avoid numeric suffixes used only to distinguish duplicate names.
 - Match function and handler names to the operation and the values they change.
