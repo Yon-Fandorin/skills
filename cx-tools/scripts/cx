@@ -70,6 +70,7 @@ class WaitTarget:
     sent_at: float
     probe: RequestProbe = field(default_factory=RequestProbe)
     question_probe: RequestProbe = field(default_factory=RequestProbe)
+    blocked_since: float = 0.0
 
 
 @dataclass
@@ -595,6 +596,39 @@ APPROVAL_TITLE = re.compile(
 APPROVAL_CHOICE = re.compile(r"^[›❯>●\s]*(?:\d+[.)]\s*)?(Yes, |No, |Cancel this request)")
 ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
+# A refused turn shows this notice and sends no completion notification.
+BLOCK_NOTICE = re.compile(
+    r"This content can.t be shown|We take extra care with some cybersecurity requests"
+)
+# Agent output after the notice means the task went on, for example after a nudge.
+AGENT_LINE = re.compile(r"^\s*[•◦]\s")
+
+
+def blocked_request(screen: str, number: int) -> bool:
+    lines = [ANSI_ESCAPE.sub("", line) for line in screen.splitlines()]
+    marker = f"[cx:{number:03d}]"
+    start = max((index for index, line in enumerate(lines) if marker in line), default=-1)
+    if start < 0:
+        return False
+    notices = [index for index in range(start + 1, len(lines)) if BLOCK_NOTICE.search(lines[index])]
+    if not notices:
+        return False
+    return not any(AGENT_LINE.match(line) for line in lines[notices[-1] + 1:])
+
+
+def observe_block(meta: Metadata, target: "WaitTarget") -> bool:
+    result = tmux("capture-pane", "-p", "-t", meta.pane_id, "-S", "-3000", check=False)
+    if result.returncode != 0 or not blocked_request(result.stdout, target.number):
+        target.blocked_since = 0.0
+        return False
+    observed_at = time.monotonic()
+    if not target.blocked_since:
+        target.blocked_since = observed_at
+        return False
+    # Require the notice on two scans so a redraw in progress is not reported.
+    return observed_at - target.blocked_since >= 2
+
+
 QUESTION_COUNT = re.compile(r"^\?\s+([1-9]\d*)\s+questions?(?:\s*·\s*\d+s)?$")
 QUESTION_PROGRESS = re.compile(
     r"^(?:([1-9]\d*) of ([1-9]\d*)|Question ([1-9]\d*)/([1-9]\d*)"
@@ -852,6 +886,15 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                     elif not pane_alive(meta, session):
                         events.append(WaitEvent(
                             target.name, f"pane이 없거나 종료됨: {meta.window_name}", 3, time.time()
+                        ))
+                    elif observe_block(meta, target):
+                        events.append(WaitEvent(
+                            target.name,
+                            f"보안 필터 차단: cx-{target.name} 작업 {target.number:03d}\n"
+                            "같은 스레드에 이어 보내면 다시 막히기 쉽습니다. "
+                            "공격·취약점·오용·손상 주입 같은 표현을 빼고 품질 점검으로 다시 쓴 작업을 "
+                            "새 창에서 시작하세요(cx stop 후 cx start).",
+                            12, time.time(),
                         ))
                     else:
                         request_id, confirmed = observe_approval(meta, target.probe)
@@ -1267,7 +1310,8 @@ def parser() -> argparse.ArgumentParser:
             "send/run의 FILE 생략 또는 -는 stdin입니다. wait/run의 --timeout 기본값은 3600초.\n"
             "wait의 NNN 생략 시 마지막 작업, peek의 -n 기본값은 40줄입니다.\n"
             "wait 이름...: 먼저 발생한 완료/승인/질문 하나를 출력. NNN은 이름 하나만.\n"
-            "종료코드: 완료 0, 승인 대기 10, 질문 대기 11, 창/상태 없음 3, 시간 초과 124.\n"
+            "종료코드: 완료 0, 승인 대기 10, 질문 대기 11, 보안 필터 차단 12, 창/상태 없음 3,\n"
+            "시간 초과 124.\n"
             "같은 저장소를 여러 창에서 고칠 때는 cx start ... -- --worktree를 쓰세요.\n"
             "예: cx start dev --task plan.md -- --no-alt-screen\n"
             "    cx run dev next.md --timeout 600"

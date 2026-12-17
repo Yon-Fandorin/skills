@@ -38,6 +38,9 @@ class RecordTests(unittest.TestCase):
         questions = patch.object(cx, "observe_question", return_value=("", False))
         questions.start()
         self.addCleanup(questions.stop)
+        blocks = patch.object(cx, "observe_block", return_value=False)
+        blocks.start()
+        self.addCleanup(blocks.stop)
 
     def state(self, name, owner=None):
         state = cx.state_path(self.session, name)
@@ -141,6 +144,17 @@ class RecordTests(unittest.TestCase):
         self.turn(state / "turns.jsonl")
         with patch.object(cx, "current_session", return_value=self.session):
             self.assertEqual(cx.wait_for(["approval"], None, 0)[0].code, 0)
+
+    def test_wait_reports_a_refused_turn_instead_of_waiting_for_a_timeout(self):
+        state = self.state("blocked")
+        with cx.metadata_file(state, write=True) as (handle, meta):
+            meta.next_task = 2
+            meta.sent_at["001"] = cx.now_iso()
+            cx.save_metadata(handle, meta)
+        with patch.object(cx, "current_session", return_value=self.session), patch.object(cx, "pane_alive", return_value=True), patch.object(cx, "observe_block", return_value=True):
+            event = cx.wait_for(["blocked"], None, 3600)[0]
+        self.assertEqual(event.code, 12)
+        self.assertIn("작업 001", event.message)
 
     def test_wait_alerts_again_after_the_same_dialog_disappears_and_returns(self):
         state = self.state("approval")
@@ -945,3 +959,32 @@ for line in sys.stdin:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+REFUSAL = """\
+› [cx:002] 작업 설명 파일을 읽고 그대로 수행하라: /tmp/task.md
+• 작업 설명 파일을 먼저 읽겠습니다.
+    ▸ Ran 3 commands
+ⓘ This content can’t be shown
+  We take extra care with some cybersecurity requests. If you’re doing authorized security work, apply for Daybreak to get broader access.
+  Learn more: https://help.openai.com/en/articles/20001326
+› Ask Codex to do anything
+  gpt-6.3-astra ↑ high │ ctx ━━━━ 30%
+"""
+
+
+class BlockTests(unittest.TestCase):
+    def test_a_notice_after_the_task_marker_is_a_refusal(self):
+        self.assertTrue(cx.blocked_request(REFUSAL, 2))
+
+    def test_a_notice_from_an_earlier_task_is_ignored(self):
+        self.assertFalse(cx.blocked_request(REFUSAL + "› [cx:003] next\n• working\n", 3))
+
+    def test_work_that_resumed_after_the_notice_is_not_a_refusal(self):
+        self.assertFalse(cx.blocked_request(REFUSAL + "• 이어서 진행하겠습니다.\n", 2))
+
+    def test_a_task_without_its_marker_on_screen_is_not_judged(self):
+        self.assertFalse(cx.blocked_request(REFUSAL, 5))
+
+    def test_colored_output_is_matched_without_escape_codes(self):
+        self.assertTrue(cx.blocked_request(REFUSAL.replace("This content", "\x1b[1mThis content"), 2))
