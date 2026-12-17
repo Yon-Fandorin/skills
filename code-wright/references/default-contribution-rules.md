@@ -6,7 +6,8 @@ Use these rules only where the consuming repository is silent. Repository-scoped
 
 - Write comments, API documentation, and test descriptions in the language selected for each surface by governing user or repository instructions and `.codewright.toml`. Use English only for a surface with no selected language. The English example below illustrates phrasing, not a language override.
 - Explain intent, constraints, or invariants concretely enough to name the subject, boundary, and deciding condition. Do not label behavior with abstract qualities.
-- Use concise noun or action phrases without a final period for code comments, including line comments, and for API summaries and field or value descriptions. In Korean, use nominal endings such as `조회할 프로젝트`. Use full sentences for explanations that need more than one sentence, such as the reasoning behind a constraint. Keep detailed context in maintained documentation. Follow governing repository instructions that require full sentences. Existing sentence-form comments alone leave the phrase default in effect.
+- Use concise noun or action phrases without a final period for code comments, including line comments, and for API summaries and field or value descriptions. In non-Korean source comments, use full sentences for explanations that need more than one sentence, such as the reasoning behind a constraint. Keep detailed context in maintained documentation. Follow governing repository instructions that require full sentences. Existing sentence-form comments alone leave the phrase default in effect.
+- In Korean code comments and documentation comments in source code, including docstrings, end each phrase with a noun or nominal form and omit the final period. This rule applies only to comments in source code. Avoid sentence endings such as `~합니다`, `~입니다`, `~한다`, and `~이다`, even in explanations that span several clauses or lines. Preserve every condition, exception, negation, and reason when rewriting. Include them in the phrase or give them their own lines. Use forms such as `~하면 폐기`, `~라서 유지`, and `~하지 않음` to avoid long stacks of nouns.
 - Document public APIs at the level expected by the target language and repository. Avoid comments that simply restate identifiers or syntax. When a lint requires documentation for every public item, say what the name leaves open, such as units, valid ranges, what an absent value means, who produces or consumes it, or what invariant holds. If a required entry has no additional detail to convey, use the shortest accurate noun phrase. Explain semantics shared by several fields once in the type documentation. Assess the information each entry gives the reader independently of whether the lint passes.
 - When code moves, update documentation and tests that name its old owner or path.
 
@@ -23,6 +24,11 @@ Avoid:
 /// This field contains the timeout.
 pub timeout: u64,
 ```
+
+| Avoid | Prefer |
+| --- | --- |
+| `/// 이번 관측을 캐시에 게시했습니다.` | `/// 이번 관측의 캐시 게시 완료` |
+| `// 다른 창의 응답이면 버린다. 새 창이 이미 열렸기 때문이다.` | `// 다른 창의 응답이면 폐기, 새 창이 이미 열린 상태` |
 
 ## Modules And Ownership
 
