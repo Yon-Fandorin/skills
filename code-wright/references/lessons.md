@@ -22,6 +22,15 @@ A rule about where methods may live can move mixed responsibilities without
 separating them. Use the operation's callers and dependency direction to decide
 which concept owns it.
 
+Structure findings and in-file reading findings are separate review outputs.
+A review that reports only structure, or closes the reading side with a general
+remark, leaves declaration order, member order, and blank-line rules unchecked
+even when the rules are written down. Ask for a verdict per file in each pass.
+
+A delegated review checks what its brief names. Summarizing the rules for the
+delegate drops the ones the summary omits; pass the reference paths and the
+required verdict shape instead.
+
 ## Language and framework boundaries
 
 Keep the implementation and review workflow independent of language and framework.
