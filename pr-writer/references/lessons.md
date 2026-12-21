@@ -4,11 +4,17 @@ Maintainer notes for revising this skill; task runs do not load this file.
 Keep reusable writing and verification principles here; leave specific PRs,
 evaluation runs, test counts, and authoring history out of this file.
 
-## Choose the representation while drafting
+## Keep the review standard stable
 
-Use a table when repeated input-policy conditions are easier to compare there.
-Group checks by what their evidence establishes. A short, clear change can remain
-prose; a template does not require every heading for every PR.
+Use the same reader questions before delivery and when someone later asks
+whether the description needs work. A useful finding identifies a claim,
+a likely misunderstanding, and its consequence for the review. A different
+wording with the same meaning and clarity needs no correction. Read the
+whole description before treating a missing detail in the opening as a gap.
+
+A previous PR can establish tone and naming conventions. Choose the form from
+the current relationships. A precedence chain and a branching transition can
+both fit a workflow section while benefiting from different presentations.
 
 ## Preserve meaning during editing
 

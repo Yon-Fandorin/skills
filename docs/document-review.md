@@ -65,7 +65,7 @@
 | `dual-agent/references/codex-calls.md` | Claude Code 호스트의 `codex exec` 호출 형태·샌드박스·성공 조건과 SKILL.md의 일치 |
 | `dual-agent/references/profile.md` | 프로필 키·기본값·옵션 매핑·첫 사용 절차·검증 규칙과 SKILL.md의 일치 |
 | `evals/README.md` | 준비·실행·같은 실행의 필수 조건·dispatch/파일 로딩·설치 불일치 제외·보관 위치·호스트 설정과 격리 한계·Dual Agent stub 경계와 판정 근거 |
-| `evals/cases.json` | 선택 경계·비문장 작업의 Humanizer 금지·PR 전용 산출물·기존 PR의 잘못된 주장 수정·edit 후 readback과 메타데이터 보존·파일 대체·docstring만 변경·참조 로딩·수동 의미 판단·환경 전제·stub 필드와 Dual Agent 상태·호출 기록 검사 |
+| `evals/cases.json` | 선택 경계·비문장 작업의 Humanizer 금지·PR 전용 산출물·본문 검토 시 유지와 지적 구분·기존 PR의 잘못된 주장 수정·edit 후 readback과 메타데이터 보존·파일 대체·docstring만 변경·참조 로딩·수동 의미 판단·환경 전제·stub 필드와 Dual Agent 상태·호출 기록 검사 |
 | `evals/fixtures.sh` | 새 fixture 생성·로컬 remote·기존 open draft PR의 저장 상태와 push된 head·로컬 Git 비교 필드·squash와 worktree·사용자 파일 보존 대상·`dual-profile` 프로필 커밋 |
 | `evals/run.sh` | Humanizer 링크와 파일 대체 설치·이름/실제 경로/본문 해시·Codex 설치 경로와 내용 비교·사전 확인·환경 제약·중단과 결과 보존·케이스별 stub PATH와 호스트 대체 금지·stub 사전 확인 |
 | `evals/score.py` | 실제 stream-json 형태의 합성 주입 fixture·호출/결과/주입 본문 연결·고정 경로와 전체 본문 대조·로딩 출처·설치 불일치 제외·읽기 범위·독립 판정 축·legacy 한계 |
@@ -95,9 +95,9 @@
 | `project-guide/references/project-types.md` | 유형 선택 조건·미확인 유형·확장 기준 |
 | `project-guide/references/project-types/software.md` | 소프트웨어 기여 지침·개발 스킬 연결·검증 범위 |
 | `pr-writer/README.md` | 역할·호출·설치·예제·현재 문서 연결 |
-| `pr-writer/SKILL.md` | 호출 조건·입력 권위·초안 전 편집 계약 읽기·편집 단계의 Skill 도구 humanizer 호출과 고정 파일 대체·사실 재확인·독립 설치 대체 경로·권한·완료 기준 |
+| `pr-writer/SKILL.md` | 문안 검토와 작성 요청 구분·초안과 사후 검토의 공통 판단 기준·입력 권위·초안 전 편집 계약 읽기·편집 단계의 Skill 도구 humanizer 호출과 고정 파일 대체·사실 재확인·독립 설치 대체 경로·권한·완료 기준 |
 | `pr-writer/agents/openai.yaml` | 스킬 이름·표시·prompt·호출 정책의 일치 |
-| `pr-writer/references/editing-examples.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
+| `pr-writer/references/editing-examples.md` | 조건별 표현·관찰 결과와 검증 한계·최종 변경과 일치하는 편집 사례 |
 | `pr-writer/references/lessons.md` | 재사용할 판단 기준·근거 범위; 특정 사례·실행 이력 제외 |
 | `pr-writer/references/publish.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `pr-writer/templates/bugfix.md` | 유형별 검토 질문·선택 섹션·저장소 템플릿 우선 |

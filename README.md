@@ -8,7 +8,7 @@
 | [Project Guide](project-guide/SKILL.md) | 프로젝트 파악·유형별 기여 및 관리 지침 선택 | `$project-guide` |
 | [Agents Writer](agents-writer/SKILL.md) | 근거에 맞는 간결한 AGENTS.md 작성·정리·검토 | `$agents-writer` |
 | [Code Wright](code-wright/README.md) | 코드 작성·리팩터링·검토 | `$code-wright` |
-| [PR Writer](pr-writer/README.md) | PR 제목·본문 작성과 편집 | `$pr-writer` |
+| [PR Writer](pr-writer/README.md) | PR 제목·본문 작성·편집·검토 | `$pr-writer` |
 | [Finish Task](finish-task/SKILL.md) | 완료한 작업의 부산물 정리와 최종 기록 정비 | `$finish-task` |
 | [Skill Reviewer](skill-reviewer/README.md) | 독립 에이전트의 스킬 구조·검증 근거 검토 | `$skill-reviewer` |
 | [Dual Agent](dual-agent/README.md) | Claude와 Codex의 설계·구현·교차 검수 | `$dual-agent` |

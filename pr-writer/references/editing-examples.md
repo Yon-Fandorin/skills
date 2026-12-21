@@ -37,6 +37,11 @@ does not by itself prove event ordering; label inspection evidence accordingly.
 
 ## Validation summary
 
+“Tested retries” leaves the result open. If a test interrupted an upload
+after two confirmed chunks and checked the next request, write “In the test,
+the retry started at the third chunk.” A passing suite summary alone cannot
+establish that sequence.
+
 Suppose logs contain individual test names, reruns, suite totals, and temporary
 paths. The relevant result is that a regression check now preserves an explicit
 zero value and the focused checks pass. Live external-service behavior was not

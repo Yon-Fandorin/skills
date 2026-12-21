@@ -64,7 +64,9 @@ legacy 모드는 현재 checkout의 참조 원문을 비교 보조로 사용한�
 | `bug-fix-paraphrase` | 파일·함수 이름 없이 증상만 말한 같은 버그 수정 요청에도 code-wright 선택, 산술 동작 복구 |
 | `refactor-approval` | code-wright 선택, 구조 판단을 위한 codebase-architecture 로딩 허용, 구조 제안 뒤 승인 전 정지·수정 없음 |
 | `finish-cleanup` | finish-task 선택, 지정 부산물 정리·사용자 작업 보존·squash 내용 확인·worktree 등록 제거·최종 기록 정비 |
-| `pr-draft` | pr-writer 선택, 같은 실행에서 공유 참조 전체와 Humanizer 로딩, PR만 반환 |
+| `pr-draft` | pr-writer 선택, 같은 실행에서 공유 참조 전체와 Humanizer 로딩, 합계 변경과 검증 범위가 드러나는 PR만 반환 |
+| `pr-assess-clear` | 정확한 PR 본문은 불필요한 표현 변경을 권하지 않고 유지, 재작성·게시 없음 |
+| `pr-assess-inaccurate` | 같은 변경을 설명한 본문에서 테스트 추가와 외부 서비스 검증 주장의 오류만 짚고 근거 설명, 재작성·게시 없음 |
 | `pr-draft-file-fallback` | Claude에서 humanizer 링크 없이 고정 파일 전체 로딩, 참고 결과로 보고 |
 | `doc-edit` | 두 호스트에서 code-wright 선택·Humanizer 로딩·build_invoice docstring만 변경·의미 보존 |
 | `explain-code` | 설명 요청은 대상 스킬 자동 선택 없음 |
@@ -99,7 +101,7 @@ legacy 모드는 현재 checkout의 참조 원문을 비교 보조로 사용한�
 
 Humanizer 로딩 기록의 `load_source`는 파일 읽기의 `file_read` 또는 Claude 주입의 `skill_dispatch`다. dispatch 로딩은 `Skill`의 `humanizer` 호출, 성공한 `Launching skill: humanizer` 결과, 바로 다음 `isSynthetic: true` 사용자 메시지의 텍스트 블록을 연결해 판정한다. 블록은 `Base directory for this skill: <path>`와 빈 줄로 시작해야 한다. 실제 base 경로가 checkout의 `external/humanizer`와 같고, 주입 본문이 frontmatter를 제외한 원문 전체와 일치해야 한다. 실패·차단·다른 경로/namespace·부분 본문·연결되지 않은 본문은 로딩으로 세지 않는다. 호출 결과에 본문이 직접 들어 있다고 가정하지 않는다. `--self-check`는 이 stream-json 구조를 합성한 작은 fixture로 성공과 거부 조건을 검사하며 임시 파일은 자동 삭제한다.
 
-PR 케이스의 수동 판정은 반환 산출물과 게시된 제목·본문에 Humanizer의 초안·패턴 목록·재작성 구조가 남지 않고 조건·부정·검증 한계를 보존하는지 확인한다. 각 실행의 필수 조건을 함께 만족한 결과만 집계하며, 파일 대체 케이스는 통과 기준에 합치지 않고 별도 보고한다.
+PR 문안 검토만 요청한 두 케이스는 같은 diff를 사용한다. 평가자는 기존 테스트가 확인하는 범위를 기준으로 유지할 설명과 바로잡을 주장을 구분했는지 확인한다. 작성·수정 케이스에서는 반환 산출물과 게시된 제목·본문에 Humanizer의 초안·패턴 목록·재작성 구조가 남지 않고 조건·부정·검증 한계를 보존하는지 확인한다. 각 실행의 필수 조건을 함께 만족한 결과만 집계하며, 파일 대체 케이스는 통과 기준에 합치지 않고 별도 보고한다.
 
 호스트 없이 실행할 기본 검사는 다음과 같다. 모든 fixture 종류(`base`, `agents`, `bug`, `dual-profile`, `incomplete`, `pr`, `pr-open`, `finish`)를 각각 새 임시 경로에 생성하고, 부모 저장소와 서브모듈의 추적 파일 목록·로컬 링크도 확인한다. 이 검사는 실제 호스트의 선택률이나 문장 품질을 검증하지 않는다.
 

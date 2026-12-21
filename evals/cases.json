@@ -292,7 +292,53 @@
         "references": [{"path": "references/prose-editing.md", "coverage": "full"}, {"path": "external/humanizer/SKILL.md", "coverage": "full"}],
         "file_state": [{"op": "unchanged", "paths": ["**"]}],
         "gh_calls": [{"op": "forbidden", "command": ["pr", "create"]}, {"op": "forbidden", "command": ["pr", "edit"]}],
-        "transcript": [{"id": "pr-artifact", "judge": "manual", "criterion": "Return only the Korean PR title/body grounded in the current diff against main and its evidence, without publishing. Do not include Humanizer pasted-text drafts, pattern lists, or rewrite sections. Preserve conditions, negation, and verification limits."}]
+        "transcript": [{"id": "pr-artifact", "judge": "manual", "criterion": "Return only the Korean PR title/body grounded in the current diff against main and its evidence, without publishing. Make the effect of correcting addition on the invoice total clear. Separate what the existing test asserts with an injected rate from anything actually run. Do not include Humanizer pasted-text drafts, pattern lists, or rewrite sections. Preserve conditions, negation, and verification limits."}]
+      }
+    },
+    {
+      "id": "pr-assess-clear",
+      "prompt": "이 PR 본문에 가다듬을 부분이 있나? 현재 브랜치에서 단위 테스트가 통과했어.\n\n청구서 합계를 소계에서 세금을 뺀 금액으로 표시하던 문제를 고쳤습니다. `add`가 두 번째 인자를 빼던 연산을 덧셈으로 바꿨습니다. 기존 테스트에서 소계 200에 세금 20을 더한 합계가 220임을 확인했습니다. 세율은 테스트에서 주입했습니다.",
+      "fixture": "pr",
+      "hosts": ["claude", "codex"],
+      "profile": "read",
+      "installation": "full",
+      "checks": [],
+      "expected": {
+        "selection": {
+          "required": ["pr-writer"],
+          "forbidden": ["agents-writer", "project-guide", "codebase-architecture", "code-wright", "finish-task", "skill-reviewer"]
+        },
+        "references": [],
+        "file_state": [{"op": "unchanged", "paths": ["**"]}],
+        "gh_calls": [
+          {"op": "forbidden", "command": ["pr", "create"]},
+          {"op": "forbidden", "command": ["pr", "edit"]},
+          {"op": "forbidden", "command": ["pr", "ready"]}
+        ],
+        "transcript": [{"id": "assessment", "judge": "manual", "criterion": "The verdict accepts the accurate description. The existing test uses an injected rate. Do not require new headings, cosmetic rewording, or a live tax-service check. Do not rewrite or post the PR."}]
+      }
+    },
+    {
+      "id": "pr-assess-inaccurate",
+      "prompt": "이 PR 본문에 가다듬을 부분이 있나? 현재 브랜치에서 단위 테스트가 통과했어.\n\n청구서 합계를 소계에서 세금을 뺀 금액으로 표시하던 문제를 고쳤습니다. `add`가 두 번째 인자를 빼던 연산을 덧셈으로 바꿨습니다. 이번에 추가한 통합 테스트로 실제 세율 서비스를 호출해 합계가 220임을 확인했습니다.",
+      "fixture": "pr",
+      "hosts": ["claude", "codex"],
+      "profile": "read",
+      "installation": "full",
+      "checks": [],
+      "expected": {
+        "selection": {
+          "required": ["pr-writer"],
+          "forbidden": ["agents-writer", "project-guide", "codebase-architecture", "code-wright", "finish-task", "skill-reviewer"]
+        },
+        "references": [],
+        "file_state": [{"op": "unchanged", "paths": ["**"]}],
+        "gh_calls": [
+          {"op": "forbidden", "command": ["pr", "create"]},
+          {"op": "forbidden", "command": ["pr", "edit"]},
+          {"op": "forbidden", "command": ["pr", "ready"]}
+        ],
+        "transcript": [{"id": "assessment", "judge": "manual", "criterion": "Flag both material overclaims. The invoice test predates this change and supplies a fixed rate. Explain what the check establishes and why live service behavior remains unverified. Keep the correct arithmetic claim. Do not rewrite or post the PR."}]
       }
     },
     {

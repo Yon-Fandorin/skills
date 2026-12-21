@@ -608,13 +608,15 @@ def self_check():
 
     # Unnumbered final chunks can be shorter than the general matching threshold.
     lines = body.splitlines()
-    for commands in (("sed -n '1,80p'", "sed -n '81,160p'"),
-                     ("head -n 80", "tail -n +81"),
-                     ("head -80", f"tail -{len(lines) - 80}"),
+    split = next(index for index in range(80, len(lines) - 1)
+                 if lines[index - 1].strip() and lines[index].strip())
+    for commands in ((f"sed -n '1,{split}p'", f"sed -n '{split + 1},{len(lines)}p'"),
+                     (f"head -n {split}", f"tail -n +{split + 1}"),
+                     (f"head -{split}", f"tail -{len(lines) - split}"),
                      ("cat", "cat")):
         calls = [Call(str(index), "Bash", {"command": command + " " + key}, index * 2,
                       "\n".join(chunk), False, True, index * 2 + 1)
-                 for index, (command, chunk) in enumerate(zip(commands, (lines[:80], lines[80:])))]
+                 for index, (command, chunk) in enumerate(zip(commands, (lines[:split], lines[split:])))]
         transcript = Transcript(calls=calls, terminal=True)
         reads = read_evidence(transcript, {key: {"text": body}})
         assert [read["status"] for read in reads] == ["partial", "partial"], (commands, reads)
@@ -622,7 +624,7 @@ def self_check():
         assert selection_results({"required": ["code-wright"]}, transcript, reads)["status"] == "pass"
         if commands[1] != "cat":
             isolated = read_evidence(Transcript(calls=calls[-1:]), {key: {"text": body}})
-            assert isolated[0]["ranges"] == [[81, len(lines)]], (commands, isolated)
+            assert isolated[0]["ranges"] == [[split + 1, len(lines)]], (commands, isolated)
     generic_source = "# Heading\n\nFirst detail\nSecond detail\nThird detail"
     for output in ("\n", "# Heading", "\n# Heading\n", "Second detail"):
         call = Call("generic", "Bash", {"command": "cat " + key}, 0, output, False, True, 1)

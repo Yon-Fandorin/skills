@@ -1,24 +1,25 @@
 ---
 name: pr-writer
 description: >-
-  Draft or revise pull request titles and descriptions from the actual changes
-  and validation evidence. Preserve repository templates and clarify behavior,
-  cause, and merge implications. Create or update the PR only when requested.
+  Draft, revise, or assess pull request titles and descriptions against the
+  changes and validation evidence. Assess the writing separately from code
+  review. Publish only when requested.
 ---
 
 # PR Writer
 
-Deliver a PR a reviewer can understand without the conversation. Keep the
-requested scope: draft, revise, or publish. This workflow describes the change;
-it does not establish an independent code review.
+Match the output to the request. For questions about whether an existing
+title or body needs work, follow the assessment path in step 2 and stop.
+For writing or editing, return only the requested artifact. Create or update
+a hosted PR only when requested.
 
 ## 1. Establish the facts
 
 Inspect the request, repository instructions, relevant diff and commits, PR
-template, and available validation artifacts. When revising an existing PR,
-verify its inherited claims against the current change. Use the final
-base-to-head comparison, not just the latest commit or an earlier draft.
-Review-driven fixes can invalidate both the description and prior evidence.
+template, and available validation artifacts. For an existing PR, read its
+current text. Check factual claims against the full base-to-head comparison.
+If only wording can be assessed from the supplied material, state that scope
+and avoid implying that the implementation or tests were verified.
 
 Resolve the comparison base from the user first, then verified task or repository
 context. For a draft, identify the relevant diff; for publishing, also verify the
@@ -36,7 +37,38 @@ scope is known, consequential claims have traceable evidence, and required
 template fields and language are recorded. Mark unavailable required values
 unresolved instead of guessing.
 
-## 2. Draft for the reviewer
+## 2. Identify what the reviewer needs
+
+Before writing, decide what a reader must understand to judge the change.
+Use the same questions for the first draft, the final check, and later
+assessments. Keep the answers private unless the user asks for an assessment.
+
+- Who is affected and what changes for them? Does the opening make that
+  outcome clear before explaining secondary details?
+- Can the reader follow the important order, exceptions, and outcomes in
+  the chosen format? Use a sentence or short sequence for simple precedence,
+  a table for repeated comparisons, or a diagram when it clarifies branches,
+  interactions, or timing. Honor explicit format requirements.
+- Which choice, boundary, or trade-off could change a merge decision? Explain
+  its practical consequence. A list of implementation details alone can hide it.
+- What observation supports the claim? Can a reader tell what happened in the
+  important case and where the evidence stops?
+
+### Assess the text
+
+Read the whole description before flagging a gap. A summary can leave a
+detail to the section or diagram that explains it. For each potential edit,
+ask what a reviewer would misunderstand or decide differently if it stayed
+as written. Drop suggestions that only repeat information or exchange equally
+clear wording.
+
+For an assessment-only request, report the verdict without rewriting or
+publishing the PR. If the text works, say so briefly and stop. Otherwise
+point to the passage, explain the consequence, and suggest the smallest
+correction. Separate factual errors and missing constraints from optional
+clarity improvements. Qualify evidence gaps.
+
+### Draft or revise
 
 Before drafting, use the shell to resolve this `SKILL.md` through installation
 symlinks (for example `realpath`); a file reader that normalizes `..` before
@@ -60,32 +92,22 @@ none selects a language, use the user's language. The English instructions and
 type-question labels are guidance; adapt optional headings to the resolved
 language while retaining headings and metadata required by the repository.
 
-Lead with the concrete problem and resulting behavior. Give each fact one home:
+For a new capability, lead with what the user can now do. For a fix, connect
+the failure to the corrected outcome. Keep secondary benefits in proportion
+to the main change. Explain enough of the cause and implementation to assess
+the decision. Give each fact one home. If the template requests a reading
+order, connect each entry point to a behavior or decision to check there.
 
-- **Change:** observable behavior and affected paths.
-- **Reason:** causal explanation, the chosen correction, and relevant constraints.
-- **Implementation:** mechanisms and execution boundaries needed to assess the fix.
-- **Evidence:** concise support for the behavior claim and material limits.
-- **Merge implications:** compatibility, dependencies, recovery, and review focus.
-
-These are information roles, not additional required headings. Keep supporting
-configuration or fixture changes when their purpose would otherwise be unclear.
-
-Choose the representation while drafting: prose for one causal chain, bullets
-for parallel facts, tables for repeated condition-to-outcome comparisons, and a
-short flow for essential order. Small changes can remain a few sentences.
 For input-policy changes, account for applicable omission, null, sentinel,
 default, and valid-value behavior in the comparison. Name the protected action
 when order matters, such as validation before mutation or event publication.
 For worked examples, read [editing examples](references/editing-examples.md)
 when drafting conditional behavior or restructuring a dense body.
 
-Summarize relevant validation by the behavior checked and its outcome, usually
-in a short sentence. Keep failures and missing verification that affect review
-or merge confidence. Omit incidental commands, test names or paths, raw counts,
-rerun history, and environment details unless needed to assess or reproduce
-the result, or required by the user or repository template. An irrelevant check
-does not need a section merely to say it was not run.
+Summarize what happened under the relevant condition. If only a suite result
+is known, report just that scope. Preserve failures and gaps that affect merge
+confidence. Omit routine check inventories and counts unless they affect the
+decision, help reproduce a result, or the user or repository requires them.
 
 When counts or execution details are useful, keep their scope accurate: added
 cases are not suite totals, and skipped or excluded tests did not pass. Avoid
@@ -117,24 +139,23 @@ When no `humanizer` skill is installed or the host has no Skill tool, read the
 pinned Humanizer file named in the shared reference and apply it the same way.
 When the shared reference was unavailable, perform the native pass below.
 
-Read the title and body as a reviewer encountering the change for the first
-time. Make the problem, resulting behavior, and review implications easy to
-follow. Keep paragraphs focused; use lists or tables where comparison benefits.
-Remove repeated explanations, file inventories, investigation chronology,
-decorative formatting, and empty sections. Preserve the resolved language,
-required headings, and the identifiers, commands, and links still needed.
+Keep paragraphs focused. Remove repeated explanations, bare file inventories,
+investigation chronology, decorative formatting, and empty optional sections.
+Preserve the resolved language, required headings, and necessary identifiers,
+commands, and links.
 
 ### Final-state self-review
 
-After editing, recheck the title and body against the latest base-to-head diff,
-final implementation, and applicable evidence, including fixes made during
-review. Confirm the current scope, behavior, paths, and verification claims.
-An old description or passing result does not establish the revised state.
+Before returning or publishing even the first draft, apply the assessment
+in step 2 to the complete text. If an important answer depends on the
+conversation or a diff the reader has yet to open, supply the missing context
+where it matters. Fix material findings now. Keep clear passages intact.
 
-Rewrite around the original problem, its cause, and the final solution. Remove
-superseded approaches, reverted changes, review conversations, and chronological
-patch notes. Keep before/after behavior and any shipped-state, migration,
-compatibility, or recovery history that still affects review or operation.
+Then check the claims, paths, and scope against the latest base-to-head diff,
+final implementation, and evidence. Keep conditions beside the claims they
+limit so a successful example does not become a general guarantee. Remove
+superseded approaches and review chronology. Retain prior behavior, migration,
+compatibility, and recovery details that still affect review or operation.
 For an earlier draft that survived review fixes, read
 [review revisions](references/editing-examples.md#review-revisions).
 
@@ -148,17 +169,16 @@ If this pass changes substantive prose, apply the loaded editor or native pass
 again and recheck the affected claims. Repeat the affected pass if the comparison
 changes before delivery. Keep this audit internal unless requested.
 
-**Complete when:** the opening states the problem and outcome, each section
-answers a distinct reviewer question, conditions are easy to compare, and every
-retained consequential statement matches the final comparison. The reader can
-understand the change without reconstructing the work or review log. The
-`humanizer` skill, or the pinned Humanizer file, ran on the final title and body
-under the shared editing contract, or the native pass ran. Return the edited artifact; show
+**Complete when:** the editor or native pass ran, the text answers the
+material reviewer questions, and the claims match the final comparison.
+Stop when another pass would only exchange equally clear wording. Show
 intermediate versions or an editing audit only when requested.
 
 ## 4. Return or publish
 
-For a draft, return the title and body edited in step 3, with material unresolved inputs.
+For a draft or revision, return the requested text edited in step 3 and flag
+material unresolved inputs.
+
 When PR creation or modification is authorized, read
 [publishing](references/publish.md) for branch, scope, label, and readback checks.
 
