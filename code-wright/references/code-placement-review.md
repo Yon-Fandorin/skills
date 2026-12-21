@@ -45,6 +45,11 @@ Inspect imports, types/schemas/conversions, related operations, helpers, and tes
 a correct directory does not settle this pass. Keep local conventions when they
 provide a clear reading flow.
 
+When a long file is hard to follow, identify where the reader loses the thread.
+Compare grouping related declarations in place with splitting off a distinct
+responsibility. Weigh how easily readers can trace the main flow and what they
+would need to follow across files. Line count alone does not justify a split.
+
 Use [React Readability](react-readability.md) for React/TSX reading flow and
 [Python Code Shape](python-code-shape.md#python-readability) for Python expressions.
 
