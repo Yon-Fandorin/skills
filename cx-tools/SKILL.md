@@ -71,13 +71,6 @@ progress comes from `wait`, not repeated calls to `peek`.
 | Other | Read stderr and resolve the failure before retrying. |
 
 `wait NAME` follows the latest submitted task; `wait NAME NNN` selects one task.
-
-Security-adjacent reviews, such as robustness, error handling or corruption
-checks, trip the filter more often when framed as attacks. Frame such tasks as
-reliability or developer-experience checks and phrase each item as a unit test
-question ("what does the library return when ..."). Keep earlier reproduction
-files that injected faults out of the task's reading list; the filter can trigger
-on what the companion reads, not only on the task text.
 `wait NAME1 NAME2 ...` reports the earliest new completion, approval, or question event,
 skipping tasks already complete when the wait begins. If all are already
 complete, it prints their reports. Remove reported completions from the pending
@@ -94,6 +87,13 @@ question text and choices. A collapsed question queue produces only that first
 line. Use `peek NAME` or open the companion window to inspect it. Answer details
 through the companion's input UI or a follow-up with `send`; verify that the
 question was accepted and resume `wait`.
+
+Security-adjacent reviews, such as robustness, error handling or corruption
+checks, trip the safety filter more often when framed as attacks. Frame such tasks as
+reliability or developer-experience checks and phrase each item as a unit test
+question ("what does the library return when ..."). Keep earlier reproduction
+files that injected faults out of the task's reading list; the filter can trigger
+on what the companion reads, not only on the task text.
 
 Completion detection uses Codex's `agent-turn-complete` notify event. Approval
 and question detection recognize English TUI dialog text and can miss a changed

@@ -957,10 +957,6 @@ for line in sys.stdin:
                     subprocess.run([tmux, "-S", server_socket, "kill-server"], env=environment, capture_output=True)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 REFUSAL = """\
 › [cx:002] 작업 설명 파일을 읽고 그대로 수행하라: /tmp/task.md
 • 작업 설명 파일을 먼저 읽겠습니다.
@@ -988,3 +984,7 @@ class BlockTests(unittest.TestCase):
 
     def test_colored_output_is_matched_without_escape_codes(self):
         self.assertTrue(cx.blocked_request(REFUSAL.replace("This content", "\x1b[1mThis content"), 2))
+
+
+if __name__ == "__main__":
+    unittest.main()
