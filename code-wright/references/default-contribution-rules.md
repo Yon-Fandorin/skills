@@ -32,7 +32,7 @@ pub timeout: u64,
 
 ## Modules And Ownership
 
-- Split files by responsibility, not line count or a one-file-per-function rule.
+- Split files by responsibility, not line count or a one-file-per-function rule. A file has more than one responsibility when two or more parts each own different state, invariants, stages, external boundaries, or families of operations and meet through a few calls or shared private state. A language reference's split test replaces this definition when it has one.
 - Before placing new behavior in an existing module family, compare the responsibilities of the entry file, nearest siblings, and shared owner. Extending an approved tree does not by itself identify the right owner.
 - Keep simple branching with its dispatcher when selecting among local behaviors is the shared responsibility. Extract behavior only when it has a distinct invariant, lifecycle, or owner; do not split a short branch merely for symmetry.
 - Keep a helper in the smallest existing owner that expresses its responsibility; use a function, method, type, or focused module according to the target language and repository style.
