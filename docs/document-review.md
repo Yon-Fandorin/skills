@@ -48,7 +48,7 @@
 | `code-wright/references/python-code-shape.md` | Python 계약·표현식·대입·호출·SQL·예외 원인의 비밀값 보호·공통 가독성 연결 |
 | `code-wright/references/react-readability.md` | React/TSX 고유 선언 의존성·훅·타입·JSX·import·공통 가독성 연결 |
 | `code-wright/references/repository-language-profile.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
-| `code-wright/references/rust-contribution-rules.md` | rustdoc에 공통 주석 형식 적용과 한국어 여러 줄 본문의 적용 범위·관련 SKILL 참조 조건·권한·완료 기준·inherent `impl`의 책임 경계 검토 신호와 정상 배치 관용구·파일 역할과 파일 분리 기준 및 적용 범위·항목 가시성의 판정 순서와 예시·lint가 확인하지 않는 범위 |
+| `code-wright/references/rust-contribution-rules.md` | rustdoc에 공통 주석 형식 적용과 한국어 여러 줄 본문의 적용 범위·관련 SKILL 참조 조건·권한·완료 기준·inherent `impl`의 책임 경계 검토 신호와 정상 배치 관용구·파일 역할과 파일 분리 기준 및 적용 범위·항목 가시성의 판정 순서와 예시·제한자만 없애는 형태 변경의 제외 기준·lint가 확인하지 않는 범위 |
 | `code-wright/references/svelte-component-boundaries.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/references/typescript-react-code-shape.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/scripts/validate_rust_test_layout.sh` | 실행 조건·결정적 검사·임시 파일·실패 판정 |

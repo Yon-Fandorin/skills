@@ -84,6 +84,8 @@ impl State {
 }
 ```
 
+Changing an item's form is not a move under step 3. Do not turn a constructor or method of an exported type into a module function only to drop its modifier: `pub(super) fn new` called as `Registry::new(..)` reads better than a `pub fn new` called as `registry::new(..)`. Prefer the module function only when the call names the work better than the method did, as `expiry::next_batch(..)` can for one stage of a type's work. Judge the call sites, not the number of modifiers removed.
+
 In **Review**, list every restricted modifier the change adds or touches, and in a layout or tidy task every one in the covered files, with its step and reason. For step 4, name the rejected move. A clean `clippy::redundant_pub_crate` run does not replace this check: the lint skips methods, fields, and items restricted to a nested module. When a repository enables `unreachable_pub`, it has chosen `pub(crate)` over unreachable `pub`; use that spelling wherever steps 2 and 3 say plain `pub`, and do not move an item only to exchange one modifier for another.
 
 ## Verification
