@@ -77,9 +77,11 @@ When the user requests inspection without edits, run **Ground** and **Review** a
 4. **Verify.** Run the repository formatter, compiler or linter, and nearest meaningful tests. Finish with each required check passing or its missing result explained. A moved test is verified only by a command that discovers or compiles its new location.
 5. **Review.** Read the final diff and tree against every governing source and repeat the boundary check. Run two passes and record a verdict for each changed file in both: **structure** (ownership, placement, visibility, test location) and **in-file reading** (read the file top to bottom: declaration order, member order kept across definitions, constructors, patterns, and match arms, blank lines and logical steps, names and expressions, per the baseline Declaration Order and Readability rules and the language reference). A general remark such as "mostly clear" is not a verdict, and findings in one pass do not stand in for the other. Use the code-placement reference when its trigger applies. If a structural change affects two or more children of one parent, review their combined final topology; justify sibling-versus-child placement with the evidence above, including authorized entrypoint or public surfaces, and descend support code with one clear owner when the dependency direction permits. Separate scope reviews do not replace this parent-scoped pass, and shorter listings alone do not justify grouping. Resolve known stale paths, ownership, visibility, comments, test placement, or unrelated churn within the authorized scope, or report the finding. Compare claims in the changed scope with actual behavior, boundary conditions, and governing contracts. A review covers only the state it inspected; after review-driven edits, run affected checks and re-review the updated final diff in any user-requested review mode before completion.
 
-### Delegated review
+### Delegated work
 
 When another agent or model performs any part of **Review**, pass the paths of the governing references instead of a summary of their rules, and require the per-file verdicts for both passes. A delegated review covers only the rules it was given; when its report lacks either pass or a changed file, the review is incomplete.
+
+Pass the same reference paths when delegating **Implement**. If the worker cannot read them, quote the applicable rules in full; a shorthand such as "minimal visibility" can lead to the opposite of the written rule.
 
 ## Done When
 

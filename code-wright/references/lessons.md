@@ -31,6 +31,11 @@ A delegated review checks what its brief names. Summarizing the rules for the
 delegate drops the ones the summary omits; pass the reference paths and the
 required verdict shape instead.
 
+A shorthand in an implementation brief can invert a rule. "Minimal visibility"
+reads as a request for the narrowest modifier, while the rule asks for the
+smallest reachable scope. State the decision order, not its slogan. A lint that
+covers part of a rule does not show that the rest was followed.
+
 ## Language and framework boundaries
 
 Keep the implementation and review workflow independent of language and framework.
