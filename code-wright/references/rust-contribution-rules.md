@@ -23,7 +23,36 @@ Read this reference only when the changed target is Rust. Repository authorities
 - Keep module entry files focused on module documentation, declarations, and deliberate re-exports regardless of which supported file layout owns the entry.
 - Put private behavior on an owning type when that owner is clear. Keep a free function when it is the idiomatic local helper or the intentional API.
 - A sibling module's inherent `impl` that adds a different concern triggers a [responsibility-boundary check](../SKILL.md#responsibility-boundaries). Splitting cohesive operations across child files by concern and using `#[cfg(...)]` or platform-specific `impl` blocks are normal Rust patterns.
-- Declare implementation modules private by default. Declare items used by other modules as `pub` when the module boundary enforces the intended visibility. Keep items used only within their own module private. Use `pub(super)`, `pub(crate)`, or `pub(in ...)` only when the item needs a narrower scope than the module boundary provides.
+- Declare implementation modules private by default, then choose item visibility with the steps below.
+
+### Item visibility
+
+Restrict access with module boundaries first. "Minimal visibility" means the smallest reachable scope, not the narrowest-looking modifier: inside a private module, plain `pub` stays inside the crate unless a re-export or a public signature, field, or trait item exposes the item or its type. For each item, take the first step that applies:
+
+1. **Private.** Only the defining module and its descendants use the item.
+2. **Plain `pub`.** Other modules use the item, `pub` would not make it reachable from outside the crate, and no named invariant depends on keeping other crate modules out. Check re-exports and the public signatures, fields, and associated types that mention the item or its type.
+3. **Move it.** Plain `pub` would widen the public API, as with an internal method or field of an exported type, or would let unrelated modules bypass that invariant. Look for a placement that needs no modifier while the right owner keeps the behavior: private in its only caller's module, `pub` on the internal type that holds the state it uses, or private with the calling module nested under the defining one.
+4. **Restrict it.** Use `pub(super)`, `pub(crate)`, or `pub(in ...)` when the available moves would scatter an invariant, put behavior under the wrong owner, reverse a dependency, or add a wrapper or forwarding function only to remove the modifier.
+
+For example, `Registry` is exported and holds a crate-internal `State`. A worker in a sibling module needs `is_open` and can receive `&State` instead of `&Registry`:
+
+```rust
+// Avoid: the modifier exists only because the method sits on the exported type.
+impl Registry {
+    pub(super) fn is_open(&self) -> bool {
+        self.state.open
+    }
+}
+
+// Prefer: the internal type answers for its own state.
+impl State {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+}
+```
+
+In **Review**, list every restricted modifier the change adds or touches with its step and reason. For step 4, name the rejected move. A clean `clippy::redundant_pub_crate` run does not replace this check: the lint skips methods, fields, and items restricted to a nested module. When a repository enables `unreachable_pub`, it has chosen `pub(crate)` over unreachable `pub`; use that spelling wherever steps 2 and 3 say plain `pub`, and do not move an item only to exchange one modifier for another.
 
 ## Verification
 
