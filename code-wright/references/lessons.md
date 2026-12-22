@@ -36,6 +36,11 @@ reads as a request for the narrowest modifier, while the rule asks for the
 smallest reachable scope. State the decision order, not its slogan. A lint that
 covers part of a rule does not show that the rest was followed.
 
+Rules that only say when not to split a file leave long files whole, because every
+warning favors the current shape. State a positive test beside the warnings, and a
+floor that keeps an already tidy tree from being divided further. Check both sides
+with raw code from before a known-good reorganization and with the tidy result.
+
 ## Language and framework boundaries
 
 Keep the implementation and review workflow independent of language and framework.
