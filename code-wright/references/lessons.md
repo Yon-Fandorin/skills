@@ -36,6 +36,10 @@ reads as a request for the narrowest modifier, while the rule asks for the
 smallest reachable scope. State the decision order, not its slogan. A lint that
 covers part of a rule does not show that the rest was followed.
 
+A rule that ranks modifiers last invites workers to remove them by changing an
+item's form instead of its owner. State which rewrites do not count as a move,
+and pair each with the case where the rewritten call does read better.
+
 Rules that only say when not to split a file leave long files whole, because every
 warning favors the current shape. State a positive test beside the warnings, and a
 floor that keeps an already tidy tree from being divided further. Check both sides
