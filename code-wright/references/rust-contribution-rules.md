@@ -14,6 +14,7 @@ Read this reference only when the changed target is Rust. Repository authorities
 - When fields or variants have rustdoc comments, follow the repository's blank-line convention; if none exists, separate documented members for readability.
 - Order fields, variants, and associated methods by semantic group and domain or operation flow, not mechanically by name or type.
 - Preserve that member order in constructors, destructuring patterns, and match arms when practical.
+- Preserve drop order when reordering fields or moving statements into another block or function: fields drop in declaration order, and locals, including lock guards, drop when their scope ends. Keep lock releases, resource cleanup, and the work placed before or after them, such as wake-ups, in the same order even when another layout reads better.
 
 ## Modules And Ownership
 
