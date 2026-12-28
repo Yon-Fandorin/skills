@@ -578,71 +578,108 @@ YO_BACKGROUND_GRACE_SECONDS = 10
 YO_FAILURES = {
     "turn-failed": "턴 실패",
     "turn-interrupted": "턴 중단",
+    "input-rejected": "입력 거절",
     "session-stopped": "세션 중단",
 }
-YO_EVENTS = {*YO_FAILURES, "turn-finished", "approval-needed", "question-needed", "turn-resumed"}
+YO_TURN_EVENTS = {"turn-finished", "turn-failed", "turn-interrupted"}
+YO_RESULTS = {*YO_TURN_EVENTS, "input-rejected"}
+YO_SESSION_EVENTS = {"session-stopped", "session-resumed"}
+YO_EVENTS = {*YO_RESULTS, *YO_SESSION_EVENTS, "approval-needed", "question-needed", "turn-resumed"}
 
 
-def yo_pending(record: dict, now: float) -> bool:
-    payload = record["payload"]
-    if payload["event"] != "turn-finished":
-        return payload["event"] not in YO_FAILURES
+def latest_yo_notice(meta: Metadata, turns: list[dict], events: set[str] = YO_EVENTS) -> dict | None:
+    if meta.app != "yo":
+        return None
+    for record in reversed(turns):
+        payload = record.get("payload")
+        if isinstance(payload, dict) and payload.get("event") in events:
+            return record if record["received_at"] >= meta.started_at else None
+    return None
 
-    # A background command can trigger another turn or stay alive indefinitely
+
+def yo_session_stop(meta: Metadata, turns: list[dict]) -> dict | None:
+    notice = latest_yo_notice(meta, turns, YO_SESSION_EVENTS)
+    if notice and notice["payload"]["event"] == "session-stopped":
+        return notice
+    return None
+
+
+def yo_expects_report(payload: dict) -> bool:
+    return (
+        payload["event"] == "turn-finished"
+        and payload.get("automatic_reports") is True
+        and payload.get("background", 0) > 0
+    )
+
+
+def yo_in_grace(record: dict, now: float) -> bool:
     elapsed = now - timestamp(record["received_at"])
-    return payload.get("background", 0) > 0 and elapsed < YO_BACKGROUND_GRACE_SECONDS
+    return yo_expects_report(record["payload"]) and 0 <= elapsed < YO_BACKGROUND_GRACE_SECONDS
 
 
-def yo_pending_tasks(meta: Metadata, turns: list[dict], received_at: str) -> list[int]:
-    # yo omits the input text, so match turns to outstanding submissions in order
-    latest = {}
+def yo_task_record(turns: list[dict], number: int) -> dict | None:
+    marker = f"[cx:{number:03d}]"
+    match = None
     for record in turns:
-        for number in record.get("tasks", []):
-            latest[number] = record
-
-    now = timestamp(received_at)
-    started = timestamp(meta.started_at)
-    pending = []
-    for key, sent in meta.sent_at.items():
-        if not started <= timestamp(sent) <= now:
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
             continue
-        number = int(key)
-        record = latest.get(number)
-        # Once another task is queued, its turn takes priority over a possible continuation
-        if record and record["payload"]["event"] == "turn-finished" and number < meta.next_task - 1:
+        event = payload.get("event")
+        if match and event == "session-stopped":
+            break
+        if event not in YO_RESULTS:
             continue
-        if record is None or yo_pending(record, now):
-            pending.append(number)
-    return sorted(pending)
+
+        inputs = payload.get("inputs")
+        if not isinstance(inputs, list):
+            continue
+        if any(value.startswith(marker) for value in inputs):
+            match = record
+        elif match and event != "input-rejected":
+            # Only the next automatic turn can extend a completed task
+            if inputs or not yo_in_grace(match, timestamp(record["received_at"])):
+                break
+            match = record
+    return match
 
 
-def yo_result(name: str, record: dict) -> WaitEvent | None:
-    if yo_pending(record, time.time()):
+def yo_result(name: str, record: dict, *, follow: bool = False) -> WaitEvent | None:
+    if follow and yo_in_grace(record, time.time()):
         return None
     payload = record["payload"]
     event = payload["event"]
     received_at = timestamp(record["received_at"])
     message = payload.get("last_message") or ""
     if event in YO_FAILURES:
-        detail = payload.get("reason") or message
         summary = f"{YO_FAILURES[event]}: cx-{name}"
-        if detail:
-            summary += f" — {detail}"
+        if reason := payload.get("reason"):
+            summary += f" — {reason}"
+        if message:
+            summary += "\n" + message
         return WaitEvent(name, summary, 4, received_at)
 
     if not message:
         message = f"완료: cx-{name}"
-    if payload.get("background", 0) > 0:
+    if follow:
         message += "\n턴 종료 시 실행 중인 명령이 있어 후속 턴이 이어질 수 있습니다."
     return WaitEvent(name, message, 0, received_at)
 
 
-def task_result(target: WaitTarget, meta: Metadata, turns: list[dict]) -> WaitEvent | None:
-    for record in reversed(turns):
-        if target.number in record.get("tasks", []):
-            return yo_result(target.name, record)
-    if meta.app == "yo" and target.sent_at >= timestamp(meta.started_at):
-        return None
+def task_result(
+    target: WaitTarget, meta: Metadata, turns: list[dict], *, alive: bool = True
+) -> WaitEvent | None:
+    current_yo = meta.app == "yo" and target.sent_at >= timestamp(meta.started_at)
+    record = yo_task_record(turns, target.number)
+    if record:
+        follow = (
+            current_yo and alive and yo_expects_report(record["payload"])
+            and latest_yo_notice(meta, turns, YO_TURN_EVENTS | YO_SESSION_EVENTS) is record
+        )
+        return yo_result(target.name, record, follow=follow)
+    if current_yo:
+        stopped = yo_session_stop(meta, turns)
+        return yo_result(target.name, stopped) if stopped else None
+
     completion = find_completion_event(turns, target.number, target.sent_at, meta)
     if completion is None:
         return None
@@ -835,14 +872,6 @@ def observe_question(meta: Metadata, probe: RequestProbe) -> tuple[str, bool]:
     return request_id, True
 
 
-def latest_yo_notice(meta: Metadata, turns: list[dict]) -> dict | None:
-    if meta.app == "yo":
-        record = next((item for item in reversed(turns) if "tasks" in item), None)
-        if record and record["received_at"] >= meta.started_at:
-            return record
-    return None
-
-
 def yo_question_body(question: dict) -> str:
     lines = []
     for key in ("title", "prompt"):
@@ -887,6 +916,21 @@ def observe_requests(
     return absent, (request_id, True)
 
 
+def wait_result(
+    target: WaitTarget, meta: Metadata, turns: list[dict], session: Session
+) -> WaitEvent | None:
+    result = task_result(target, meta, turns)
+    if result is not None or pane_alive(meta, session):
+        return result
+
+    # A closed pane cannot deliver another background report
+    if meta.app == "yo":
+        result = task_result(target, meta, turns, alive=False)
+        if result is not None:
+            return result
+    return WaitEvent(target.name, f"pane이 없거나 종료됨: {meta.window_name}", 3, time.time())
+
+
 def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitEvent]:
     session = current_session()
     targets = []
@@ -903,7 +947,7 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                 target = WaitTarget(name, state, task_number, sent_at)
                 if len(names) > 1:
                     thread_id = meta.thread_id
-                    result = task_result(target, meta, read_turns(state / "turns.jsonl"))
+                    result = wait_result(target, meta, read_turns(state / "turns.jsonl"), session)
                     if meta.thread_id != thread_id:
                         save_metadata(handle, meta)
                     if result is not None and result.code == 0:
@@ -927,13 +971,9 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                 with metadata_file(target.state, write=True) as (handle, meta):
                     before = asdict(meta)
                     turns = read_turns(target.state / "turns.jsonl")
-                    result = task_result(target, meta, turns)
+                    result = wait_result(target, meta, turns, session)
                     if result is not None:
                         events.append(result)
-                    elif not pane_alive(meta, session):
-                        events.append(WaitEvent(
-                            target.name, f"pane이 없거나 종료됨: {meta.window_name}", 3, time.time()
-                        ))
                     else:
                         (request_id, confirmed), (question_id, question_confirmed) = observe_requests(
                             meta, turns, target.probe, target.question_probe
@@ -1069,13 +1109,15 @@ def peek(args) -> None:
 
 
 def task_status(name: str, state: Path, meta: Metadata, turns: list[dict], alive: bool) -> str:
-    notice = latest_yo_notice(meta, turns)
-    if notice:
-        failure = YO_FAILURES.get(notice["payload"]["event"])
+    if yo_session_stop(meta, turns):
+        return YO_FAILURES["session-stopped"]
+    if meta.app == "yo":
         last_task = meta.next_task - 1
-        last_sent = meta.sent_at.get(f"{last_task:03d}", "")
-        if failure and (last_task in notice["tasks"] or last_sent < meta.started_at):
-            return failure
+        record = yo_task_record(turns, last_task)
+        if record and record["received_at"] >= meta.started_at:
+            failure = YO_FAILURES.get(record["payload"]["event"])
+            if failure:
+                return failure
     if not alive:
         return "종료됨"
 
@@ -1274,18 +1316,19 @@ def append_turn(path: Path, record: dict) -> None:
 
 
 def notify_yo(state: Path, started_at: str, payload: dict) -> None:
-    if payload.get("event") not in YO_EVENTS:
+    event = payload.get("event")
+    if event not in YO_EVENTS:
         return
+    if event in YO_RESULTS:
+        inputs = payload.get("inputs")
+        if not isinstance(inputs, list) or not all(isinstance(value, str) for value in inputs):
+            return
     received_at = now_iso()
     with metadata_file(state, write=True) as (_, meta):
         # Late callbacks from a closed window must not reach its replacement
         if meta.app != "yo" or meta.started_at != started_at:
             return
-        path = state / "turns.jsonl"
-        tasks = yo_pending_tasks(meta, read_turns(path), received_at)
-        if payload["event"] != "session-stopped":
-            tasks = tasks[:1]
-        append_turn(path, {"received_at": received_at, "tasks": tasks, "payload": payload})
+        append_turn(state / "turns.jsonl", {"received_at": received_at, "payload": payload})
 
 
 def notify(arguments: list[str]) -> None:
@@ -1345,7 +1388,7 @@ def parser() -> argparse.ArgumentParser:
             "send/run의 FILE 생략 또는 -는 stdin입니다. wait/run의 --timeout 기본값은 3600초.\n"
             "wait의 NNN 생략 시 마지막 작업, peek의 -n 기본값은 40줄입니다.\n"
             "wait 이름...: 먼저 발생한 결과/승인/질문 하나를 출력. NNN은 이름 하나만.\n"
-            "종료코드: 0 성공/완료, 3 창·기록 없음, 4 yo 실패·중단·연결 종료, 10 승인 대기, 11 질문 대기, 124 시간 초과.\n"
+            "종료코드: 0 성공/완료, 3 창·기록 없음, 4 yo 실패·중단·입력 거절·연결 종료, 10 승인 대기, 11 질문 대기, 124 시간 초과.\n"
             "이미 알린 승인·질문이 대기 중이면 중복 출력과 시간 초과 없이 기다립니다.\n"
             "Codex는 화면에 보이는 질문, yo는 알림에 담긴 공개 질문을 출력합니다.\n"
             "send는 Codex에 작업 파일 경로를, yo에 본문을 보냅니다. 승인과 질문에는 해당 창에서 답하세요.\n"
@@ -1401,7 +1444,6 @@ def parser() -> argparse.ArgumentParser:
     spec.add_argument("--purge", action="store_true", help="창을 닫고 해당 이름의 기록 폴더도 삭제")
     spec.set_defaults(handler=stop)
     spec = commands.add_parser("notify", help="앱 알림 수신 (내부용)")
-    spec.add_argument("--yo", metavar="START", help="yo 알림 JSON은 stdin으로 수신")
     spec.add_argument("json", nargs="?", help="Codex 알림 JSON")
     return cli
 

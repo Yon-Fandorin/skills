@@ -204,6 +204,19 @@ class CompanionTests(unittest.TestCase):
         payload = {"version": 1, "session_id": "fixture", "turn": 1, "event": event, **fields}
         cx.notify_yo(self.root / "worker", self.meta("worker").started_at, payload)
 
+    def send_yo(self, body):
+        with (
+            patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0)),
+            patch("sys.stdin", io.StringIO(body)),
+        ):
+            number = cx.send_task("worker", None)
+        return f"[cx:{number:03d}]\n{body}"
+
+    def yo_status(self):
+        state = self.root / "worker"
+        turns = cx.read_turns(state / "turns.jsonl")
+        return cx.task_status("worker", state, self.meta("worker"), turns, True)
+
     def test_wait_reports_question_after_confirmation(self):
         events = cx.wait_for(["dev"], None, 10)
         self.assertEqual((events[0].code, events[0].message), (11, "질문 대기: cx-dev"))
@@ -389,7 +402,8 @@ class CompanionTests(unittest.TestCase):
         self.yo_notice("turn-resumed")
         self.yo_notice("question-needed", questions=[], secret=True)
         self.assertEqual(cx.wait_for(["worker"], None, 0)[0].code, 11)
-        self.yo_notice("turn-finished", last_message=None, background=0)
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message=None,
+                       background=0, automatic_reports=False)
         self.assertEqual(cx.wait_for(["worker"], None, 0)[0].code, 0)
 
     def test_yo_failure_and_disconnect_survive_pane_exit(self):
@@ -401,21 +415,76 @@ class CompanionTests(unittest.TestCase):
                     self.yo_notice(event, turn=None, session_id=None, reason="start-failed")
                     detail = "start-failed"
                 else:
-                    self.yo_notice(event, last_message="partial", background=1)
+                    number = self.meta("worker").next_task - 1
+                    self.yo_notice(event, inputs=[f"[cx:{number:03d}]\nbody"],
+                                   last_message="partial", background=1, automatic_reports=True)
                     detail = "partial"
                 with patch.object(cx, "pane_alive", return_value=False):
                     result = cx.wait_for(["worker"], None, 0)[0]
                 self.assertEqual(result.code, 4)
                 self.assertIn(detail, result.message)
 
+    def test_yo_failure_has_reason_and_reply_and_a_held_input_has_its_own_result(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-failed", inputs=["[cx:001]\nfirst"], reason="usage_limit",
+                       last_message="partial", background=0, automatic_reports=False)
+        held = self.send_yo("held")
+        self.yo_notice("input-rejected", turn=None, inputs=[held], reason="unavailable")
+        failure = cx.wait_for(["worker"], 1, 0)[0]
+        self.assertEqual(failure.code, 4)
+        self.assertIn("usage_limit", failure.message)
+        self.assertIn("partial", failure.message)
+        rejected = cx.wait_for(["worker"], 2, 0)[0]
+        self.assertEqual(rejected.code, 4)
+        self.assertIn("unavailable", rejected.message)
+        self.assertEqual(self.yo_status(), cx.YO_FAILURES["input-rejected"])
+
+    def test_yo_merged_inputs_share_one_reply_without_shifting_the_next_task(self):
+        state = self.make_state("worker", "yo")
+        second = self.send_yo("second")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst", second],
+                       last_message="shared", background=0, automatic_reports=False)
+        third = self.send_yo("third")
+        self.yo_notice("turn-finished", turn=2, inputs=[third], last_message="last",
+                       background=0, automatic_reports=False)
+        for number, reply in ((1, "shared"), (2, "shared"), (3, "last")):
+            result = cx.wait_for(["worker"], number, 0)[0]
+            self.assertEqual((result.code, result.message), (0, reply))
+        turns = cx.read_turns(state / "turns.jsonl")
+        self.assertEqual(len(turns), 2)
+        self.assertNotIn("tasks", turns[0])
+
+    def test_yo_manual_and_automatic_turns_cannot_finish_a_pending_task(self):
+        self.make_state("worker", "yo")
+        for inputs in (["manual\n[cx:001]"], []):
+            self.yo_notice("turn-finished", inputs=inputs, last_message="other",
+                           background=0, automatic_reports=False)
+            with self.assertRaises(cx.CxError) as raised:
+                cx.wait_for(["worker"], 1, 0)
+            self.assertEqual(raised.exception.code, 124)
+
+        self.yo_notice("turn-finished", turn=3, inputs=["[cx:001]\nfirst"],
+                       last_message="right", background=0, automatic_reports=False)
+        self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "right")
+
+    def test_yo_background_without_automatic_reports_finishes_immediately(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="done",
+                       background=1, automatic_reports=False)
+        result = cx.wait_for(["worker"], None, 0)[0]
+        self.assertEqual((result.code, result.message), (0, "done"))
+        self.assertEqual(self.clock.elapsed, 0)
+
     def test_yo_background_yields_to_a_follow_up_turn(self):
         self.make_state("worker", "yo")
-        self.yo_notice("turn-finished", last_message="early", background=1)
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="early",
+                       background=1, automatic_reports=True)
 
         def follow_up(seconds):
             self.clock.sleep(seconds)
             if self.clock.elapsed == 4:
-                self.yo_notice("turn-finished", turn=2, last_message="final", background=0)
+                self.yo_notice("turn-finished", turn=2, inputs=[], last_message="final",
+                               background=0, automatic_reports=True)
 
         with patch.object(cx.time, "sleep", follow_up):
             result = cx.wait_for(["worker"], None, 15)[0]
@@ -424,7 +493,8 @@ class CompanionTests(unittest.TestCase):
 
     def test_yo_background_grace_counts_from_notification_and_respects_timeout(self):
         self.make_state("worker", "yo")
-        self.yo_notice("turn-finished", last_message="running", background=2)
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="running",
+                       background=2, automatic_reports=True)
         with self.assertRaises(cx.CxError) as raised:
             cx.wait_for(["worker"], None, 2)
         self.assertEqual(raised.exception.code, 124)
@@ -432,21 +502,53 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(result.code, 0)
         self.assertIn("running", result.message)
         self.assertEqual(self.clock.elapsed, cx.YO_BACKGROUND_GRACE_SECONDS)
+        self.yo_notice("turn-finished", turn=2, inputs=[], last_message="late",
+                       background=0, automatic_reports=True)
+        self.assertIn("running", cx.wait_for(["worker"], 1, 0)[0].message)
+
+    def test_yo_disconnect_or_pane_exit_ends_grace_with_the_recorded_answer(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="done",
+                       background=1, automatic_reports=True)
+        with patch.object(cx, "pane_alive", return_value=False):
+            result = cx.wait_for(["worker"], None, 0)[0]
+            self.assertEqual((result.code, result.message), (0, "done"))
+        self.yo_notice("session-stopped", reason="offline")
+        result = cx.wait_for(["worker"], None, 0)[0]
+        self.assertEqual((result.code, result.message), (0, "done"))
+        self.yo_notice("session-resumed")
+        self.assertEqual(cx.wait_for(["worker"], None, 0)[0].message, "done")
+        self.assertEqual(self.clock.elapsed, 0)
+
+    def test_yo_new_user_turn_ends_the_previous_grace_period(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="running",
+                       background=1, automatic_reports=True)
+        second = self.send_yo("next")
+        self.yo_notice("turn-finished", turn=2, inputs=[second], last_message="other",
+                       background=0, automatic_reports=True)
+        self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "running")
+        self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].message, "other")
 
     def test_yo_background_does_not_consume_an_explicit_follow_up(self):
         self.make_state("worker", "yo")
-        self.yo_notice("turn-finished", last_message="running", background=1)
-        with (
-            patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0)),
-            patch("sys.stdin", io.StringIO("follow up")),
-        ):
-            self.assertEqual(cx.send_task("worker", None), 2)
-        self.yo_notice("turn-finished", turn=2, last_message="next", background=0)
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="running",
+                       background=1, automatic_reports=True)
+        second = self.send_yo("follow up")
+        self.yo_notice("turn-finished", turn=2, inputs=[], last_message="automatic",
+                       background=0, automatic_reports=True)
+        self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "automatic")
+        with self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["worker"], 2, 0)
+        self.assertEqual(raised.exception.code, 124)
+        self.yo_notice("turn-finished", turn=3, inputs=[second], last_message="next",
+                       background=0, automatic_reports=True)
         self.assertEqual(cx.wait_for(["worker"], None, 0)[0].message, "next")
 
     def test_yo_disconnect_ends_all_pending_waits(self):
         state = self.make_state("worker", "yo")
-        self.yo_notice("turn-finished", last_message="done", background=0)
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="done",
+                       background=0, automatic_reports=False)
         with cx.metadata_file(state, write=True) as (handle, meta):
             meta.sent_at.update({"002": self.clock.iso(), "003": self.clock.iso()})
             meta.next_task = 4
@@ -456,7 +558,32 @@ class CompanionTests(unittest.TestCase):
         for number in (2, 3):
             self.assertEqual(cx.wait_for(["worker"], number, 0)[0].code, 4)
 
-    def test_yo_ignores_an_old_window_and_matches_queued_tasks_in_order(self):
+    def test_yo_offline_applies_to_new_tasks_until_the_session_resumes(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="done",
+                       background=0, automatic_reports=False)
+        idle = self.yo_status()
+        self.yo_notice("session-stopped", turn=None, reason="offline")
+        self.assertEqual(self.yo_status(), cx.YO_FAILURES["session-stopped"])
+        second = self.send_yo("second")
+        result = cx.wait_for(["worker"], None, 0)[0]
+        self.assertEqual(result.code, 4)
+        self.assertIn("offline", result.message)
+        self.yo_notice("session-resumed", turn=None)
+        self.assertNotEqual(self.yo_status(), cx.YO_FAILURES["session-stopped"])
+        third = self.send_yo("third")
+        self.yo_notice("turn-finished", turn=2, inputs=[second], last_message="back",
+                       background=0, automatic_reports=False)
+        self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].message, "back")
+        with self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["worker"], 3, 0)
+        self.assertEqual(raised.exception.code, 124)
+        self.yo_notice("turn-finished", turn=3, inputs=[third], last_message="last",
+                       background=0, automatic_reports=False)
+        self.assertEqual(cx.wait_for(["worker"], 3, 0)[0].message, "last")
+        self.assertEqual(self.yo_status(), idle)
+
+    def test_yo_ignores_an_old_window_and_matches_out_of_order_results(self):
         state = self.make_state("worker", "yo")
         old_start = self.meta("worker").started_at
         self.clock.sleep(1)
@@ -466,8 +593,10 @@ class CompanionTests(unittest.TestCase):
             meta.next_task = 4
             cx.save_metadata(handle, meta)
         cx.notify_yo(state, old_start, {"event": "session-stopped"})
-        self.yo_notice("turn-finished", last_message="first", background=0)
-        self.yo_notice("turn-failed", turn=2, last_message="second")
+        self.yo_notice("turn-failed", turn=2, inputs=["[cx:003]\nsecond"], last_message="second",
+                       background=0, automatic_reports=False)
+        self.yo_notice("turn-finished", inputs=["[cx:002]\nfirst"], last_message="first",
+                       background=0, automatic_reports=False)
         self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].message, "first")
         self.assertEqual(cx.wait_for(["dev", "worker"], None, 0)[0].code, 4)
 
