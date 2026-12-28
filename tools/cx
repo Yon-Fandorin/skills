@@ -629,7 +629,7 @@ def yo_session_stop(meta: Metadata, turns: list[dict], *, sent_at: float | None 
         elif stopped:
             if (
                 sent_at is not None and sent_at <= timestamp(stopped["received_at"])
-                and payload.get("session_id") != stopped["payload"].get("session_id")
+                and stopped["payload"].get("session_id") not in (None, payload.get("session_id"))
             ):
                 return stopped
             stopped = None
