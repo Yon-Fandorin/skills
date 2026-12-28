@@ -1,4 +1,4 @@
-"""Offline screen fixtures and command tests for the cx companion."""
+"""Offline screen, notification and tmux tests for the cx companion."""
 
 import argparse
 from contextlib import ExitStack
@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -154,7 +155,7 @@ class CompanionTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.clock = FakeClock()
         self.screen = collapsed()
         self.approval_screen = ""
@@ -177,14 +178,15 @@ class CompanionTests(unittest.TestCase):
             screen = screen()
         return subprocess.CompletedProcess(args, 0, screen, "")
 
-    def make_state(self, name):
+    def make_state(self, name, app="codex"):
         state = self.root / name
         with cx.metadata_file(state, create=True) as (handle, meta):
             meta.pane_id = "%1"
             meta.window_name = f"cx-{name}"
+            meta.app = app
             meta.started_at = self.clock.iso()
-            meta.next_task = 2
-            meta.sent_at = {"001": self.clock.iso()}
+            meta.sent_at[f"{meta.next_task:03d}"] = self.clock.iso()
+            meta.next_task += 1
             cx.save_metadata(handle, meta)
         return state
 
@@ -196,6 +198,10 @@ class CompanionTests(unittest.TestCase):
         def completion(*args):
             return ("done", self.clock.time()) if self.clock.elapsed >= seconds else None
         self.stack.enter_context(patch.object(cx, "find_completion_event", completion))
+
+    def yo_notice(self, event, **fields):
+        payload = {"version": 1, "session_id": "fixture", "turn": 1, "event": event, **fields}
+        cx.notify_yo(self.root / "worker", self.meta("worker").started_at, payload)
 
     def test_wait_reports_question_after_confirmation(self):
         events = cx.wait_for(["dev"], None, 10)
@@ -310,6 +316,8 @@ class CompanionTests(unittest.TestCase):
         del data["active_question"]
         path.write_text(json.dumps(data))
         self.assertEqual(self.meta().questions, {})
+        self.assertNotIn("app", data)
+        self.assertEqual(self.meta().app, "codex")
 
     def test_send_transmits_a_task_file_reference(self):
         with patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0, "", "")) as tmux, patch.object(cx, "read_task", return_value="Use name."):
@@ -321,6 +329,260 @@ class CompanionTests(unittest.TestCase):
         self.assertNotIn("Use name.", args[5])
         self.assertEqual((self.root / "dev" / "tasks" / "002.md").read_text(), "Use name.")
         self.assertEqual(tmux.call_args_list[-1].args, ("send-keys", "-t", "%1", "Enter"))
+
+    def test_yo_uses_notifications_even_when_screen_looks_like_codex(self):
+        self.make_state("worker", "yo")
+        self.approval_screen = APPROVAL
+        with patch.object(cx, "tmux") as tmux, self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["worker"], None, 3)
+        self.assertEqual(raised.exception.code, 124)
+        tmux.assert_not_called()
+
+    def test_yo_requests_pause_until_resumed_and_can_recur(self):
+        self.make_state("worker", "yo")
+        command = {"title": "Allow", "prompt": "check.sh", "choices": ["Run", "Cancel"]}
+        self.yo_notice("approval-needed", questions=[command])
+        with (
+            patch.object(cx, "windows", return_value=[("cx-worker", "@1", "%1", True)]),
+            patch.object(cx, "tmux") as tmux,
+            patch("sys.stdout", io.StringIO()),
+        ):
+            cx.list_companions(argparse.Namespace(all=False))
+            approval = cx.wait_for(["worker"], None, 0)[0]
+            tmux.assert_not_called()
+        self.assertEqual(approval.code, 10)
+        for value in ("check.sh", "Run", "Cancel"):
+            self.assertIn(value, approval.message)
+
+        def resume(seconds):
+            self.clock.sleep(seconds)
+            if self.clock.elapsed == 6:
+                self.yo_notice("turn-resumed")
+
+        with patch.object(cx.time, "sleep", resume), self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["worker"], None, 2)
+        self.assertEqual(raised.exception.code, 124)
+        self.assertEqual(self.clock.elapsed, 8)
+        self.yo_notice("approval-needed", questions=[command])
+        self.assertEqual(cx.wait_for(["worker"], None, 0)[0].code, 10)
+
+    def test_yo_public_and_secret_questions_and_completion(self):
+        self.make_state("worker", "yo")
+        questions = [
+            {"title": "Target", "prompt": "Where?", "choices": ["Here", "There"]},
+            {"title": "Path", "prompt": "Which file?", "choices": []},
+        ]
+        self.yo_notice("question-needed", questions=questions, secret=True)
+        event = cx.wait_for(["worker"], None, 0)[0]
+        self.assertEqual(event.code, 11)
+        for value in ("Target", "Where?", "Here", "There", "Which file?"):
+            self.assertIn(value, event.message)
+        self.clock.sleep(1)
+        self.yo_notice("turn-resumed")
+        self.yo_notice("question-needed", questions=[], secret=True)
+        self.assertEqual(cx.wait_for(["worker"], None, 0)[0].code, 11)
+        self.yo_notice("turn-finished", last_message=None, background=0)
+        self.assertEqual(cx.wait_for(["worker"], None, 0)[0].code, 0)
+
+    def test_yo_failure_and_disconnect_survive_pane_exit(self):
+        for event in ("turn-failed", "turn-interrupted", "session-stopped"):
+            with self.subTest(event=event):
+                self.clock.sleep(1)
+                self.make_state("worker", "yo")
+                if event == "session-stopped":
+                    self.yo_notice(event, turn=None, session_id=None, reason="start-failed")
+                    detail = "start-failed"
+                else:
+                    self.yo_notice(event, last_message="partial", background=1)
+                    detail = "partial"
+                with patch.object(cx, "pane_alive", return_value=False):
+                    result = cx.wait_for(["worker"], None, 0)[0]
+                self.assertEqual(result.code, 4)
+                self.assertIn(detail, result.message)
+
+    def test_yo_background_yields_to_a_follow_up_turn(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", last_message="early", background=1)
+
+        def follow_up(seconds):
+            self.clock.sleep(seconds)
+            if self.clock.elapsed == 4:
+                self.yo_notice("turn-finished", turn=2, last_message="final", background=0)
+
+        with patch.object(cx.time, "sleep", follow_up):
+            result = cx.wait_for(["worker"], None, 15)[0]
+        self.assertEqual((result.code, result.message), (0, "final"))
+        self.assertEqual(self.clock.elapsed, 4)
+
+    def test_yo_background_grace_counts_from_notification_and_respects_timeout(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", last_message="running", background=2)
+        with self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["worker"], None, 2)
+        self.assertEqual(raised.exception.code, 124)
+        result = cx.wait_for(["worker"], None, 30)[0]
+        self.assertEqual(result.code, 0)
+        self.assertIn("running", result.message)
+        self.assertEqual(self.clock.elapsed, cx.YO_BACKGROUND_GRACE_SECONDS)
+
+    def test_yo_background_does_not_consume_an_explicit_follow_up(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", last_message="running", background=1)
+        with (
+            patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0)),
+            patch("sys.stdin", io.StringIO("follow up")),
+        ):
+            self.assertEqual(cx.send_task("worker", None), 2)
+        self.yo_notice("turn-finished", turn=2, last_message="next", background=0)
+        self.assertEqual(cx.wait_for(["worker"], None, 0)[0].message, "next")
+
+    def test_yo_disconnect_ends_all_pending_waits(self):
+        state = self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", last_message="done", background=0)
+        with cx.metadata_file(state, write=True) as (handle, meta):
+            meta.sent_at.update({"002": self.clock.iso(), "003": self.clock.iso()})
+            meta.next_task = 4
+            cx.save_metadata(handle, meta)
+        self.yo_notice("session-stopped", turn=2, reason="offline")
+        self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "done")
+        for number in (2, 3):
+            self.assertEqual(cx.wait_for(["worker"], number, 0)[0].code, 4)
+
+    def test_yo_ignores_an_old_window_and_matches_queued_tasks_in_order(self):
+        state = self.make_state("worker", "yo")
+        old_start = self.meta("worker").started_at
+        self.clock.sleep(1)
+        with cx.metadata_file(state, write=True) as (handle, meta):
+            meta.started_at = self.clock.iso()
+            meta.sent_at.update({"002": self.clock.iso(), "003": self.clock.iso()})
+            meta.next_task = 4
+            cx.save_metadata(handle, meta)
+        cx.notify_yo(state, old_start, {"event": "session-stopped"})
+        self.yo_notice("turn-finished", last_message="first", background=0)
+        self.yo_notice("turn-failed", turn=2, last_message="second")
+        self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].message, "first")
+        self.assertEqual(cx.wait_for(["dev", "worker"], None, 0)[0].code, 4)
+
+    def test_yo_rejects_tier_before_starting_a_pane(self):
+        with patch("sys.stderr", io.StringIO()), patch.object(cx, "tmux") as tmux:
+            self.assertEqual(cx.main(["start", "worker", "--app", "yo", "--tier", "fast"]), 2)
+        tmux.assert_not_called()
+
+    def test_prune_removes_only_closed_yo_windows_with_a_finished_owner(self):
+        state = self.make_state("worker", "yo")
+        with (
+            patch.object(cx, "session_state_path", return_value=self.root),
+            patch.object(cx, "owner_status", return_value="끝남"),
+            patch.object(cx, "windows", return_value=[("cx-worker", "@1", "%1", True)]) as windows,
+            patch("sys.stdout", io.StringIO()),
+        ):
+            self.assertEqual(cx.main(["prune", "--yes"]), 0)
+            self.assertTrue(state.exists())
+            windows.return_value = []
+            self.assertEqual(cx.main(["prune"]), 0)
+            self.assertTrue(state.exists())
+            self.assertEqual(cx.main(["prune", "--yes"]), 0)
+            self.assertFalse(state.exists())
+
+
+FAKE_APP = '''
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+args = sys.argv[1:]
+app = Path(sys.argv[0]).name
+Path(app + ".json").write_text(json.dumps(args))
+
+def report(prompt):
+    if app == "yo":
+        command = args[args.index("--notify-command") + 1]
+        event = {"event": "turn-finished", "last_message": prompt, "background": 0}
+        subprocess.run(["sh", "-c", command], input=json.dumps(event) + "\\n", text=True, check=True)
+    else:
+        command = tomllib.loads(args[1])["notify"]
+        event = {"type": "agent-turn-complete", "client": "codex-tui", "thread-id": "fixture",
+                 "input-messages": [prompt], "last-assistant-message": prompt}
+        subprocess.run([*command, json.dumps(event)], check=True)
+
+report(args[args.index("--prompt") + 1] if app == "yo" else args[-1])
+for line in sys.stdin:
+    report(line.strip())
+'''
+
+
+@unittest.skipUnless(shutil.which("tmux"), "tmux is not installed")
+class TmuxTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="cx-test-", dir="/tmp")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.work = self.root / "work dir"
+        self.work.mkdir()
+        binary = self.root / "bin"
+        binary.mkdir()
+        for app in ("codex", "yo"):
+            stub = binary / app
+            stub.write_text(f"#!{sys.executable}\n{FAKE_APP}")
+            stub.chmod(0o700)
+
+        tmux = shutil.which("tmux")
+        (binary / "tmux").symlink_to(tmux)
+        self.env = {
+            "HOME": str(self.root), "SHELL": "/bin/sh", "PATH": f"{binary}:/usr/bin:/bin",
+            "LANG": "en_US.UTF-8", "XDG_STATE_HOME": str(self.root / "state"),
+            "TMUX_TMPDIR": str(self.root),
+        }
+        server = [tmux, "-L", self.root.name, "-f", "/dev/null"]
+        subprocess.run([*server, "new-session", "-d", "-s", "fixture", "/bin/sleep 120"],
+                       env=self.env, check=True)
+        self.addCleanup(subprocess.run, [*server, "kill-server"], env=self.env, check=True)
+        subprocess.run([*server, "set-option", "-g", "default-shell", "/bin/sh"],
+                       env=self.env, check=True)
+        identity = subprocess.check_output([
+            *server, "display-message", "-p", "-t", "fixture", "#{socket_path}\t#{pid}\t#{pane_id}",
+        ], env=self.env, text=True)
+        socket, pid, pane = identity.strip().split("\t")
+        self.env = dict(self.env, TMUX=f"{socket},{pid},0", TMUX_PANE=pane)
+
+    def invoke(self, *args, contents=None):
+        result = subprocess.run(
+            [sys.executable, str(Path(cx.__file__).resolve()), *args],
+            env=self.env, input=contents, text=True, capture_output=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_yo_and_default_codex_share_window_commands_and_keep_reports(self):
+        state = self.root / "state/cx/fixture/worker"
+        start = ["start", "worker", "--cd", str(self.work), "--task", "-"]
+        extra = ["--fullscreen", "--add-dir", "two 'words' $here"]
+        self.invoke(*start, "--app", "yo", "--model", "host:fixture", "--effort", "low",
+                    "--", *extra, contents="first")
+        self.assertIn("[cx:001]", self.invoke("wait", "worker", "--timeout", "10"))
+        args = json.loads((self.work / "yo.json").read_text())
+        self.assertEqual(args[args.index("--model") + 1], "host:fixture")
+        self.assertEqual(args[args.index("--effort") + 1], "low")
+        self.assertEqual(args[-len(extra):], extra)
+        self.assertIn(str(state / "tasks/001.md"), args[args.index("--prompt") + 1])
+        self.assertEqual((state / "tasks/001.md").read_text(), "first")
+        report = self.invoke("run", "worker", "--timeout", "10", contents="next")
+        self.assertIn(str(state / "tasks/002.md"), report)
+        self.assertIn("[cx:002]", self.invoke("peek", "worker"))
+        self.assertEqual(self.invoke("ls").split()[2:4], ["2", "2"])
+        self.invoke("stop", "worker")
+        self.assertTrue(state.exists())
+
+        self.invoke(*start, "--tier", "fast", "--", "--no-alt-screen", contents="last")
+        self.assertIn("[cx:003]", self.invoke("wait", "worker", "--timeout", "10"))
+        self.assertIn("[cx:001]", self.invoke("wait", "worker", "001", "--timeout", "0"))
+        args = json.loads((self.work / "codex.json").read_text())
+        self.assertIn('service_tier="fast"', args)
+        self.assertEqual(args[-2], "--no-alt-screen")
+        self.invoke("stop", "worker", "--purge")
+        self.assertFalse(state.exists())
 
 
 if __name__ == "__main__":

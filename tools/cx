@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run an interactive Codex companion in the current tmux session."""
+"""Run an interactive companion in the current tmux session."""
 
 import argparse
 from contextlib import contextmanager
@@ -37,6 +37,7 @@ class Session:
 class Metadata:
     pane_id: str = ""
     window_name: str = ""
+    app: str = "codex"
     cwd: str = ""
     started_at: str = ""
     next_task: int = 1
@@ -326,6 +327,8 @@ def metadata_file(state: Path, *, create: bool = False, write: bool = False):
 
 def save_metadata(handle, meta: Metadata) -> None:
     data = asdict(meta)
+    if meta.app == "codex":
+        del data["app"]
     if data["owner"] == {}:
         del data["owner"]
     contents = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
@@ -372,7 +375,35 @@ def chain_notify_config() -> list[str]:
     return command
 
 
+def launch_command(args, executable: str, started_at: str, prompt: str | None) -> list[str]:
+    notifier = [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "notify"]
+    if args.app == "yo":
+        command = [executable, "--notify-command", shlex.join([*notifier, "--yo", started_at])]
+        if args.model is not None:
+            command.extend(["--model", args.model])
+        if args.effort is not None:
+            command.extend(["--effort", args.effort])
+        if prompt is not None:
+            command.extend(["--prompt", prompt])
+        return [*command, *args.app_options]
+
+    override = "notify=[" + ",".join(toml_string(part) for part in notifier) + "]"
+    command = [executable, "-c", override]
+    if args.model is not None:
+        command.extend(["-m", args.model])
+    if args.effort is not None:
+        command.extend(["-c", f"model_reasoning_effort={toml_string(args.effort)}"])
+    if args.tier is not None:
+        command.extend(["-c", f"service_tier={toml_string(args.tier)}"])
+    command.extend(args.app_options)
+    if prompt is not None:
+        command.append(prompt)
+    return command
+
+
 def start(args) -> None:
+    if args.app == "yo" and args.tier is not None:
+        raise CxError("yo는 --tier를 지원하지 않습니다", 2)
     session = current_session()
     name = component(args.name)
     window_name = f"cx-{name}"
@@ -381,20 +412,10 @@ def start(args) -> None:
     cwd = Path(args.cd).expanduser().resolve() if args.cd else Path.cwd()
     if not cwd.is_dir():
         raise CxError(f"디렉터리 없음: {cwd}")
-    codex = shutil.which("codex")
-    if not codex:
-        raise CxError("codex 실행 파일을 찾을 수 없습니다")
-    chained = json.dumps(chain_notify_config(), ensure_ascii=False)
-    notifier = [str(Path(sys.executable).resolve()), str(Path(__file__).resolve()), "notify"]
-    override = "notify=[" + ",".join(toml_string(part) for part in notifier) + "]"
-    command = [codex, "-c", override]
-    if args.model is not None:
-        command.extend(["-m", args.model])
-    if args.effort is not None:
-        command.extend(["-c", f"model_reasoning_effort={toml_string(args.effort)}"])
-    if args.tier is not None:
-        command.extend(["-c", f"service_tier={toml_string(args.tier)}"])
-    command.extend(args.codex_options)
+    executable = shutil.which(args.app)
+    if not executable:
+        raise CxError(f"{args.app} 실행 파일을 찾을 수 없습니다")
+    chained = json.dumps(chain_notify_config(), ensure_ascii=False) if args.app == "codex" else "[]"
     contents = read_task(args.task) if args.task is not None else None
     state = state_path(session, name)
     with metadata_file(state, create=True) as (handle, meta):
@@ -402,10 +423,11 @@ def start(args) -> None:
         if any(entry[0] == window_name for entry in windows(session)):
             raise CxError("이미 있음: cx send를 쓰세요")
         number = None
+        prompt = None
         if contents is not None:
             number, prompt = store_task(state, meta, contents)
-            command.append(prompt)
         started_at = now_iso()
+        command = launch_command(args, executable, started_at, prompt)
         result = tmux(
             "new-window", "-d", "-P", "-F", "#{pane_id}",
             "-t", f"{session.name}:", "-n", window_name, "-c", str(cwd),
@@ -414,6 +436,7 @@ def start(args) -> None:
         )
         meta.pane_id = result.stdout.strip()
         meta.window_name = window_name
+        meta.app = args.app
         meta.cwd = str(cwd)
         meta.started_at = started_at
         meta.thread_id = ""
@@ -474,12 +497,9 @@ def read_turns(path: Path) -> list[dict]:
 
 
 def find_completion_event(
-    path: Path, number: int, sent_at: float, meta: Metadata | None = None
+    turns: list[dict], number: int, sent_at: float, meta: Metadata
 ) -> tuple[str, float] | None:
-    if meta is None:
-        meta = Metadata()
     marker = f"[cx:{number:03d}]"
-    turns = read_turns(path)
     has_client = any(
         isinstance(record.get("payload"), dict) and "client" in record["payload"]
         for record in turns
@@ -528,11 +548,80 @@ def find_completion_event(
     return None
 
 
-def find_completion(
-    path: Path, number: int, sent_at: float, meta: Metadata | None = None
-) -> str | None:
-    event = find_completion_event(path, number, sent_at, meta)
-    return event[0] if event is not None else None
+YO_BACKGROUND_GRACE_SECONDS = 10
+YO_FAILURES = {
+    "turn-failed": "턴 실패",
+    "turn-interrupted": "턴 중단",
+    "session-stopped": "세션 중단",
+}
+YO_EVENTS = {*YO_FAILURES, "turn-finished", "approval-needed", "question-needed", "turn-resumed"}
+
+
+def yo_pending(record: dict, now: float) -> bool:
+    payload = record["payload"]
+    if payload["event"] != "turn-finished":
+        return payload["event"] not in YO_FAILURES
+
+    # A background command can trigger another turn or stay alive indefinitely
+    elapsed = now - timestamp(record["received_at"])
+    return payload.get("background", 0) > 0 and elapsed < YO_BACKGROUND_GRACE_SECONDS
+
+
+def yo_pending_tasks(meta: Metadata, turns: list[dict], received_at: str) -> list[int]:
+    # yo omits the input text, so match turns to outstanding submissions in order
+    latest = {}
+    for record in turns:
+        for number in record.get("tasks", []):
+            latest[number] = record
+
+    now = timestamp(received_at)
+    started = timestamp(meta.started_at)
+    pending = []
+    for key, sent in meta.sent_at.items():
+        if not started <= timestamp(sent) <= now:
+            continue
+        number = int(key)
+        record = latest.get(number)
+        # Once another task is queued, its turn takes priority over a possible continuation
+        if record and record["payload"]["event"] == "turn-finished" and number < meta.next_task - 1:
+            continue
+        if record is None or yo_pending(record, now):
+            pending.append(number)
+    return sorted(pending)
+
+
+def yo_result(name: str, record: dict) -> WaitEvent | None:
+    if yo_pending(record, time.time()):
+        return None
+    payload = record["payload"]
+    event = payload["event"]
+    received_at = timestamp(record["received_at"])
+    message = payload.get("last_message") or ""
+    if event in YO_FAILURES:
+        detail = payload.get("reason") or message
+        summary = f"{YO_FAILURES[event]}: cx-{name}"
+        if detail:
+            summary += f" — {detail}"
+        return WaitEvent(name, summary, 4, received_at)
+
+    if not message:
+        message = f"완료: cx-{name}"
+    if payload.get("background", 0) > 0:
+        message += "\n턴 종료 시 실행 중인 명령이 있어 후속 턴이 이어질 수 있습니다."
+    return WaitEvent(name, message, 0, received_at)
+
+
+def task_result(target: WaitTarget, meta: Metadata, turns: list[dict]) -> WaitEvent | None:
+    for record in reversed(turns):
+        if target.number in record.get("tasks", []):
+            return yo_result(target.name, record)
+    if meta.app == "yo" and target.sent_at >= timestamp(meta.started_at):
+        return None
+    completion = find_completion_event(turns, target.number, target.sent_at, meta)
+    if completion is None:
+        return None
+    message, received_at = completion
+    return WaitEvent(target.name, message, 0, received_at)
 
 
 # codex-cli 0.166.0 TUI strings; notify only emits agent-turn-complete.
@@ -720,6 +809,58 @@ def observe_question(meta: Metadata, probe: RequestProbe) -> tuple[str, bool]:
     return request_id, True
 
 
+def latest_yo_notice(meta: Metadata, turns: list[dict]) -> dict | None:
+    if meta.app == "yo":
+        record = next((item for item in reversed(turns) if "tasks" in item), None)
+        if record and record["received_at"] >= meta.started_at:
+            return record
+    return None
+
+
+def yo_question_body(question: dict) -> str:
+    lines = []
+    for key in ("title", "prompt"):
+        value = question.get(key)
+        if value and value not in lines:
+            lines.append(value)
+    for index, choice in enumerate(question.get("choices", []), 1):
+        lines.append(f"{index}. {choice}")
+    return "\n".join(lines)
+
+
+def observe_requests(
+    meta: Metadata, turns: list[dict], probe: RequestProbe, question_probe: RequestProbe
+) -> tuple[tuple[str, bool], tuple[str, bool]]:
+    if meta.app == "codex":
+        return observe_approval(meta, probe), observe_question(meta, question_probe)
+
+    absent = ("", False)
+    record = latest_yo_notice(meta, turns)
+    if record is None:
+        return absent, absent
+    payload = record["payload"]
+    if payload["event"] not in ("approval-needed", "question-needed"):
+        return absent, absent
+
+    first_seen = record["received_at"]
+    request_id = f"yo:{first_seen}"
+    bodies = [yo_question_body(question) for question in payload.get("questions", [])]
+    if payload["event"] == "approval-needed":
+        meta.approvals.setdefault(request_id, {
+            "first_seen": first_seen, "reported": False, "summary": "\n".join(bodies),
+        })
+        return (request_id, True), absent
+
+    if payload.get("secret"):
+        bodies.append("비공개 질문은 yo 창에서 확인하세요.")
+    meta.questions.setdefault(request_id, {
+        "first_seen": first_seen, "reported": False, "context": request_id,
+        "count": max(1, len(bodies)),
+        "items": {str(index): body for index, body in enumerate(bodies, 1)},
+    })
+    return absent, (request_id, True)
+
+
 def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitEvent]:
     session = current_session()
     targets = []
@@ -733,18 +874,16 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                 if task_number < 1 or key not in meta.sent_at:
                     raise CxError(f"보낸 작업 없음: {key}")
                 sent_at = timestamp(meta.sent_at[key])
+                target = WaitTarget(name, state, task_number, sent_at)
                 if len(names) > 1:
                     thread_id = meta.thread_id
-                    completion = find_completion_event(
-                        state / "turns.jsonl", task_number, sent_at, meta
-                    )
+                    result = task_result(target, meta, read_turns(state / "turns.jsonl"))
                     if meta.thread_id != thread_id:
                         save_metadata(handle, meta)
-                    if completion is not None:
-                        message, received_at = completion
-                        already_completed.append(WaitEvent(name, message, 0, received_at))
+                    if result is not None and result.code == 0:
+                        already_completed.append(result)
                         continue
-                targets.append(WaitTarget(name, state, task_number, sent_at))
+                targets.append(target)
         except CxError as error:
             if len(names) > 1:
                 raise CxError(f"[cx-{name}]\n{error}", error.code) from None
@@ -761,18 +900,18 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
             try:
                 with metadata_file(target.state, write=True) as (handle, meta):
                     before = asdict(meta)
-                    completion = find_completion_event(
-                        target.state / "turns.jsonl", target.number, target.sent_at, meta
-                    )
-                    if completion is not None:
-                        message, received_at = completion
-                        events.append(WaitEvent(target.name, message, 0, received_at))
+                    turns = read_turns(target.state / "turns.jsonl")
+                    result = task_result(target, meta, turns)
+                    if result is not None:
+                        events.append(result)
                     elif not pane_alive(meta, session):
                         events.append(WaitEvent(
                             target.name, f"pane이 없거나 종료됨: {meta.window_name}", 3, time.time()
                         ))
                     else:
-                        request_id, confirmed = observe_approval(meta, target.probe)
+                        (request_id, confirmed), (question_id, question_confirmed) = observe_requests(
+                            meta, turns, target.probe, target.question_probe
+                        )
                         approval = meta.approvals.get(request_id)
                         if approval is not None and approval["reported"]:
                             # A previously confirmed request pauses even on wait's first scan.
@@ -783,7 +922,6 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                                 f"승인 대기: cx-{target.name} — {approval['summary']}",
                                 10, timestamp(approval["first_seen"]), request_id,
                             ))
-                        question_id, confirmed = observe_question(meta, target.question_probe)
                         question = meta.questions.get(question_id)
                         if question_id and any(
                             value["reported"] and value["context"].rsplit("\n", 1)[0]
@@ -794,7 +932,7 @@ def wait_for(names: list[str], number: int | None, timeout: float) -> list[WaitE
                             paused = True
                         if question is not None and question["reported"]:
                             paused = True
-                        elif confirmed:
+                        elif question_confirmed:
                             body = "\n\n".join(
                                 question["items"][index]
                                 for index in sorted(question["items"], key=int)
@@ -904,6 +1042,28 @@ def peek(args) -> None:
         print("\n".join(lines[-args.lines:]))
 
 
+def task_status(name: str, state: Path, meta: Metadata, turns: list[dict], alive: bool) -> str:
+    notice = latest_yo_notice(meta, turns)
+    if notice:
+        failure = YO_FAILURES.get(notice["payload"]["event"])
+        last_task = meta.next_task - 1
+        last_sent = meta.sent_at.get(f"{last_task:03d}", "")
+        if failure and (last_task in notice["tasks"] or last_sent < meta.started_at):
+            return failure
+    if not alive:
+        return "종료됨"
+
+    started_at = timestamp(meta.started_at)
+    for key, value in meta.sent_at.items():
+        sent_at = timestamp(value)
+        if sent_at < started_at:
+            continue
+        target = WaitTarget(name, state, int(key), sent_at)
+        if task_result(target, meta, turns) is None:
+            return "작업 중"
+    return "쉬는 중"
+
+
 def list_companions(args) -> None:
     session = current_session()
     if getattr(args, "all", False):
@@ -919,6 +1079,7 @@ def list_companions(args) -> None:
             name = window_name[3:]
             state = state_path(session, name)
             sent = 0
+            turns = []
             status = "쉬는 중" if alive else "종료됨"
             try:
                 with metadata_file(state, write=True) as (handle, meta):
@@ -926,23 +1087,17 @@ def list_companions(args) -> None:
                     pane_id = meta.pane_id
                     sent = meta.next_task - 1
                     alive = pane_alive(meta, session)
-                    if not alive:
-                        status = "종료됨"
-                    else:
-                        started_at = timestamp(meta.started_at)
-                        pending = any(
-                            find_completion(state / "turns.jsonl", int(key), timestamp(value), meta)
-                            is None for key, value in meta.sent_at.items()
-                            if timestamp(value) >= started_at
+                    turns = read_turns(state / "turns.jsonl")
+                    status = task_status(name, state, meta, turns, alive)
+                    if alive:
+                        (request_id, confirmed), (question_id, question_confirmed) = observe_requests(
+                            meta, turns, probes[window_name], question_probes[window_name]
                         )
-                        status = "작업 중" if pending else "쉬는 중"
-                        request_id, confirmed = observe_approval(meta, probes[window_name])
                         if confirmed:
                             status = "승인 대기"
                         elif request_id:
                             needs_confirmation = True
-                        question_id, confirmed = observe_question(meta, question_probes[window_name])
-                        if confirmed:
+                        if question_confirmed:
                             status = "질문 대기"
                         elif question_id:
                             needs_confirmation = True
@@ -952,8 +1107,9 @@ def list_companions(args) -> None:
                 pass
             completed = sum(
                 isinstance(record.get("payload"), dict)
-                and record["payload"].get("type") == "agent-turn-complete"
-                for record in read_turns(state / "turns.jsonl")
+                and (record["payload"].get("type") == "agent-turn-complete"
+                     or record["payload"].get("event") == "turn-finished")
+                for record in turns
             )
             rows.append(
                 f"{name}  {pane_id}  {sent}  {completed}  "
@@ -1084,23 +1240,46 @@ def stop(args) -> None:
             pass
 
 
+def append_turn(path: Path, record: dict) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        handle.flush()
+
+
+def notify_yo(state: Path, started_at: str, payload: dict) -> None:
+    if payload.get("event") not in YO_EVENTS:
+        return
+    received_at = now_iso()
+    with metadata_file(state, write=True) as (_, meta):
+        # Late callbacks from a closed window must not reach its replacement
+        if meta.app != "yo" or meta.started_at != started_at:
+            return
+        path = state / "turns.jsonl"
+        tasks = yo_pending_tasks(meta, read_turns(path), received_at)
+        if payload["event"] != "session-stopped":
+            tasks = tasks[:1]
+        append_turn(path, {"received_at": received_at, "tasks": tasks, "payload": payload})
+
+
 def notify(arguments: list[str]) -> None:
     if not arguments:
         return
-    raw = arguments[-1]
+    yo = len(arguments) == 2 and arguments[0] == "--yo"
+    raw = sys.stdin.readline() if yo else arguments[-1]
     try:
         payload = json.loads(raw)
         state = os.environ.get("CX_STATE")
-        if state and isinstance(payload, dict) and payload.get("type") == "agent-turn-complete":
+        if state and isinstance(payload, dict):
             path = Path(state)
-            if (path / "meta.json").is_file():
-                record = json.dumps({"received_at": now_iso(), "payload": payload}, ensure_ascii=False)
-                with (path / "turns.jsonl").open("a", encoding="utf-8") as handle:
-                    fcntl.flock(handle, fcntl.LOCK_EX)
-                    handle.write(record + "\n")
-                    handle.flush()
-    except BaseException:
+            if yo:
+                notify_yo(path, arguments[1], payload)
+            elif payload.get("type") == "agent-turn-complete" and (path / "meta.json").is_file():
+                append_turn(path / "turns.jsonl", {"received_at": now_iso(), "payload": payload})
+    except (CxError, OSError, TypeError, ValueError):
         pass
+    if yo:
+        return
     try:
         command = json.loads(os.environ.get("CX_CHAIN_NOTIFY") or "[]")
         if isinstance(command, list) and command and all(isinstance(item, str) for item in command):
@@ -1133,19 +1312,19 @@ def timeout_seconds(value: str) -> float:
 def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(
         prog="cx", usage="cx 명령 ...", add_help=False,
-        description="현재 tmux 세션에서 Codex 창을 열고 완료·승인·질문 대기를 감지합니다.",
+        description="현재 tmux 세션에서 Codex나 yo 창을 열고 작업 결과와 승인·질문 대기를 감지합니다.",
         epilog=(
-            "start 옵션: --cd DIR --task FILE|- --model M --effort E --tier T\n"
-            "Codex 추가 옵션은 start의 -- 뒤에 전달합니다.\n"
+            "start 옵션: --app codex|yo --cd DIR --task FILE|- --model M --effort E --tier T (Codex 전용)\n"
+            "앱의 추가 옵션은 start의 -- 뒤에 전달합니다. 기본 앱은 Codex입니다.\n"
             "send/run의 FILE 생략 또는 -는 stdin입니다. wait/run의 --timeout 기본값은 3600초.\n"
             "wait의 NNN 생략 시 마지막 작업, peek의 -n 기본값은 40줄입니다.\n"
-            "wait 이름...: 먼저 발생한 완료/승인/질문 하나를 출력. NNN은 이름 하나만.\n"
-            "종료코드: 0 성공/완료, 3 창·기록 없음, 10 승인 대기, 11 질문 대기, 124 시간 초과.\n"
+            "wait 이름...: 먼저 발생한 결과/승인/질문 하나를 출력. NNN은 이름 하나만.\n"
+            "종료코드: 0 성공/완료, 3 창·기록 없음, 4 yo 실패·중단·연결 종료, 10 승인 대기, 11 질문 대기, 124 시간 초과.\n"
             "이미 알린 승인·질문이 대기 중이면 중복 출력과 시간 초과 없이 기다립니다.\n"
-            "질문은 보이는 본문·선택지만 출력합니다. 접힌 질문의 숨겨진 본문은 추출할 수 없습니다.\n"
+            "Codex는 화면에 보이는 질문, yo는 알림에 담긴 공개 질문을 출력합니다.\n"
             "send는 작업 파일 경로를 후속 입력합니다. 질문 선택지의 직접 답변 명령은 아닙니다.\n"
             "질문에 직접 답하려면 Codex 창에서 화면의 to answer 단축키를 쓰세요 (기본 ⇧←).\n"
-            "같은 저장소를 여러 창에서 고칠 때는 cx start ... -- --worktree를 쓰세요.\n"
+            "같은 저장소를 여러 Codex 창에서 고칠 때는 cx start ... -- --worktree를 쓰세요.\n"
             "예: cx start dev --task plan.md -- --no-alt-screen\n"
             "    cx run dev next.md --timeout 600"
         ),
@@ -1153,13 +1332,14 @@ def parser() -> argparse.ArgumentParser:
     )
     cli.add_argument("-h", "--help", action="help", help="도움말 표시")
     commands = cli.add_subparsers(title="명령", dest="command", required=True)
-    spec = commands.add_parser("start", help="이름 [옵션] [-- Codex 옵션]: 창 시작")
+    spec = commands.add_parser("start", help="이름 [옵션] [-- 앱 옵션]: 창 시작")
     spec.add_argument("name", help="작업 이름")
+    spec.add_argument("--app", choices=("codex", "yo"), default="codex", help="실행할 앱 (기본 codex)")
     spec.add_argument("--cd", metavar="DIR", help="작업 디렉터리")
     spec.add_argument("--task", metavar="FILE|-", help="첫 작업 파일 또는 stdin")
-    spec.add_argument("--model", metavar="M", help="Codex 모델")
+    spec.add_argument("--model", metavar="M", help="앱이 받는 모델 이름 또는 참조")
     spec.add_argument("--effort", metavar="E", help="추론 강도")
-    spec.add_argument("--tier", metavar="T", help="서비스 등급")
+    spec.add_argument("--tier", metavar="T", help="서비스 등급 (Codex 전용)")
     spec.set_defaults(handler=start)
     for command, handler, help_text in (
         ("send", send, "이름 [FILE|-]: 작업 전달"),
@@ -1194,8 +1374,9 @@ def parser() -> argparse.ArgumentParser:
     spec.add_argument("name", help="작업 이름")
     spec.add_argument("--purge", action="store_true", help="창을 닫고 해당 이름의 기록 폴더도 삭제")
     spec.set_defaults(handler=stop)
-    spec = commands.add_parser("notify", help="JSON: 완료 알림 수신 (내부용)")
-    spec.add_argument("json", help="Codex 알림 JSON")
+    spec = commands.add_parser("notify", help="앱 알림 수신 (내부용)")
+    spec.add_argument("--yo", metavar="START", help="yo 알림 JSON은 stdin으로 수신")
+    spec.add_argument("json", nargs="?", help="Codex 알림 JSON")
     return cli
 
 
@@ -1204,13 +1385,13 @@ def main(arguments: list[str] | None = None) -> int:
     if arguments and arguments[0] == "notify":
         notify(arguments[1:])
         return 0
-    codex_options = []
+    app_options = []
     if arguments and arguments[0] == "start" and "--" in arguments:
         split = arguments.index("--")
-        codex_options = arguments[split + 1:]
+        app_options = arguments[split + 1:]
         arguments = arguments[:split]
     args = parser().parse_args(arguments)
-    args.codex_options = codex_options
+    args.app_options = app_options
     try:
         result = args.handler(args)
         return result if isinstance(result, int) else 0
