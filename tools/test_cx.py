@@ -712,20 +712,22 @@ class TmuxTests(unittest.TestCase):
 
     def test_immediate_exit_preserves_the_error_without_changing_the_origin_pane(self):
         (self.root / "bin/yo").write_text("#!/bin/sh\necho startup-error\nexit 2\n")
-        self.invoke("start", "worker", "--app", "yo", "--cd", str(self.work))
+        self.invoke("start", "worker.1", "--app", "yo", "--cd", str(self.work))
         panes = subprocess.check_output(
-            ["tmux", "list-panes", "-a", "-F", "#{window_name} #{remain-on-exit}"],
+            ["tmux", "list-panes", "-a", "-F", "#{pane_id} #{window_name} #{remain-on-exit}"],
             env=self.env, text=True,
         ).splitlines()
-        self.assertEqual([line for line in panes if line.endswith(" on")], ["cx-worker on"])
+        retained = [line.split() for line in panes if line.endswith(" on")]
+        self.assertEqual([row[1] for row in retained], ["cx-worker.1"])
+        pane_id = retained[0][0]
         deadline = time.monotonic() + 5
         while subprocess.check_output(
-            ["tmux", "display-message", "-p", "-t", "fixture:cx-worker", "#{pane_dead}"],
+            ["tmux", "display-message", "-p", "-t", pane_id, "#{pane_dead}"],
             env=self.env, text=True,
         ).strip() != "1":
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
-        self.assertIn("startup-error", self.invoke("peek", "worker"))
+        self.assertIn("startup-error", self.invoke("peek", "worker.1"))
 
     def test_yo_and_default_codex_share_window_commands_and_keep_reports(self):
         state = self.root / "state/cx/fixture/worker"
@@ -733,6 +735,7 @@ class TmuxTests(unittest.TestCase):
         extra = ["--fullscreen", "--add-dir", "two 'words' $here"]
         first = "첫 줄\n\n" + "  '본문' $value\n" * 1500
         follow_up = "두 번째\n\t마지막 줄"
+        subprocess.run(["tmux", "set-buffer", "-b", "keep", "sample"], env=self.env, check=True)
         self.invoke(*start, "--app", "yo", "--model", "host:fixture", "--effort", "low",
                     "--", *extra, contents=first)
         self.assertIn("[cx:001]", self.invoke("wait", "worker", "--timeout", "10"))
@@ -748,6 +751,10 @@ class TmuxTests(unittest.TestCase):
         inputs = (self.work / "inputs.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(line) for line in inputs],
                          [f"[cx:001]\n{first}", f"[cx:002]\n{follow_up}"])
+        buffers = subprocess.check_output(
+            ["tmux", "list-buffers", "-F", "#{buffer_name} #{buffer_full}"], env=self.env, text=True,
+        )
+        self.assertEqual(buffers.splitlines(), ["keep sample"])
         self.assertIn("[cx:002]", self.invoke("peek", "worker"))
         self.assertEqual(self.invoke("ls").split()[2:4], ["2", "2"])
         self.invoke("stop", "worker")

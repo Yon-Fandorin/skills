@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import tomllib
+from uuid import uuid4
 
 
 class CxError(Exception):
@@ -432,12 +433,19 @@ def start(args) -> None:
             number, prompt = store_task(state, meta, contents)
         started_at = now_iso()
         command = launch_command(args, executable, started_at, prompt)
+
+        # A dot in a tmux target separates the window from the pane
+        launch_name = f"cx-{uuid4().hex}" if "." in window_name else window_name
+        target = f"={session.name}:={launch_name}"
+        rename = ()
+        if launch_name != window_name:
+            rename = (";", "rename-window", "-t", target, window_name)
         result = tmux(
             "new-window", "-d", "-P", "-F", "#{pane_id}",
-            "-t", f"{session.name}:", "-n", window_name, "-c", str(cwd),
+            "-t", f"{session.name}:", "-n", launch_name, "-c", str(cwd),
             "-e", f"CX_STATE={state}", "-e", f"CX_CHAIN_NOTIFY={chained}",
             "--", shlex.join(command), ";",
-            "set-option", "-p", "-t", f"={session.name}:={window_name}", "remain-on-exit", "on",
+            "set-option", "-p", "-t", target, "remain-on-exit", "on", *rename,
         )
         meta.pane_id = result.stdout.strip()
         meta.window_name = window_name
@@ -464,7 +472,7 @@ def wait_for_input(meta: Metadata, session: Session) -> None:
 def enter_task(handle, meta: Metadata, number: int, prompt: str) -> None:
     if meta.app == "yo":
         # Keep line breaks inside one paste and leave the user's buffers alone
-        buffer = f"cx-{os.getpid()}"
+        buffer = f"cx-{uuid4().hex}"
         result = tmux(
             "load-buffer", "-b", buffer, "-", ";",
             "paste-buffer", "-r", "-p", "-d", "-b", buffer, "-t", meta.pane_id,
