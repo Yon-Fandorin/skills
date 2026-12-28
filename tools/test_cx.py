@@ -662,6 +662,8 @@ def report(prompt):
 if app == "yo":
     tty.setraw(sys.stdin.fileno())
     print("\x1b[?2004h", end="", flush=True)
+    if "--prompt" in args:
+        report(args[args.index("--prompt") + 1])
     while True:
         paste = bytearray()
         while (char := sys.stdin.buffer.read(1)) != b"\r":
@@ -743,7 +745,7 @@ class TmuxTests(unittest.TestCase):
         start = ["start", "worker", "--cd", str(self.work), "--task", "-"]
         extra = ["--fullscreen", "--add-dir", "two 'words' $here"]
         first = "첫 줄\n\n" + "  '본문' $value\n" * 1500
-        follow_up = "두 번째\n\t마지막 줄"
+        follow_up = "두 번째\n\t마지막 줄 @src/main"
         subprocess.run(["tmux", "set-buffer", "-b", "keep", "sample"], env=self.env, check=True)
         self.invoke(*start, "--app", "yo", "--model", "host:fixture", "--effort", "low",
                     "--", *extra, contents=first)
@@ -751,15 +753,15 @@ class TmuxTests(unittest.TestCase):
         args = json.loads((self.work / "yo.json").read_text())
         self.assertEqual(args[args.index("--model") + 1], "host:fixture")
         self.assertEqual(args[args.index("--effort") + 1], "low")
-        self.assertEqual(args[-len(extra):], extra)
-        self.assertNotIn("--prompt", args)
+        self.assertEqual(args[args.index("--fullscreen"):args.index("--prompt")], extra)
+        self.assertEqual(args[args.index("--prompt") + 1], f"[cx:001]\n{first}")
         self.assertEqual((state / "tasks/001.md").read_text(), first)
         report = self.invoke("run", "worker", "--timeout", "10", contents=follow_up)
         self.assertIn("[cx:002]", report)
         self.assertEqual((state / "tasks/002.md").read_text(), follow_up)
         inputs = (self.work / "inputs.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(line) for line in inputs],
-                         [f"[cx:001]\n{first}", f"[cx:002]\n{follow_up}"])
+                         [f"[cx:001]\n{first}", f"[cx:002]\n{follow_up}\n"])
         buffers = subprocess.check_output(
             ["tmux", "list-buffers", "-F", "#{buffer_name} #{buffer_full}"], env=self.env, text=True,
         )

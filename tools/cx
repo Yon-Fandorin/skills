@@ -355,7 +355,8 @@ def store_task(state: Path, meta: Metadata, contents: str) -> tuple[int, str]:
     path.write_text(contents, encoding="utf-8")
     meta.next_task += 1
     if meta.app == "yo":
-        return number, f"[cx:{number:03d}]\n{contents}"
+        body = contents.rstrip("\n")
+        return number, f"[cx:{number:03d}]\n{body}\n"
 
     prompt = (
         f"[cx:{number:03d}] 작업 설명 파일을 읽고 그대로 수행하라: {path}"
@@ -432,7 +433,10 @@ def start(args) -> None:
         if contents is not None:
             number, prompt = store_task(state, meta, contents)
         started_at = now_iso()
-        command = launch_command(args, executable, started_at, prompt)
+        command = shlex.join(launch_command(args, executable, started_at, prompt))
+        if args.app == "yo" and number is not None:
+            # Let the window shell read long tasks without putting them in the tmux command
+            command += f' --prompt "[cx:{number:03d}]\n$(cat "$CX_STATE/tasks/{number:03d}.md")\n"'
 
         # A dot in a tmux target separates the window from the pane
         launch_name = f"cx-{uuid4().hex}" if "." in window_name else window_name
@@ -444,7 +448,7 @@ def start(args) -> None:
             "new-window", "-d", "-P", "-F", "#{pane_id}",
             "-t", f"{session.name}:", "-n", launch_name, "-c", str(cwd),
             "-e", f"CX_STATE={state}", "-e", f"CX_CHAIN_NOTIFY={chained}",
-            "--", shlex.join(command), ";",
+            "--", command, ";",
             "set-option", "-p", "-t", target, "remain-on-exit", "on", *rename,
         )
         meta.pane_id = result.stdout.strip()
@@ -456,9 +460,6 @@ def start(args) -> None:
         if number is not None:
             meta.sent_at[f"{number:03d}"] = started_at
         save_metadata(handle, meta)
-        if meta.app == "yo" and prompt is not None:
-            wait_for_input(meta, session)
-            enter_task(handle, meta, number, prompt)
     print(f"{window_name} 시작 (pane {meta.pane_id})")
 
 
