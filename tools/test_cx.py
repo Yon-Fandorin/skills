@@ -453,6 +453,18 @@ class CompanionTests(unittest.TestCase):
         self.assertIn("unavailable", rejected.message)
         self.assertEqual(self.yo_status(), cx.YO_FAILURES["input-rejected"])
 
+    def test_yo_rejected_input_can_finish_after_another_turn_ends(self):
+        self.make_state("worker", "yo")
+        second = self.send_yo("second")
+        self.yo_notice("input-rejected", turn=None, inputs=[second], reason="interrupted")
+        self.yo_notice("turn-interrupted", inputs=["[cx:001]\nfirst"])
+        self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].code, 4)
+
+        self.yo_notice("turn-finished", turn=2, inputs=[second], last_message="done")
+        result = cx.wait_for(["worker"], 2, 0)[0]
+        self.assertEqual((result.code, result.message), (0, "done"))
+        self.assertNotEqual(self.yo_status(), cx.YO_FAILURES["input-rejected"])
+
     def test_yo_merged_inputs_share_one_reply_without_shifting_the_next_task(self):
         state = self.make_state("worker", "yo")
         second = self.send_yo("second")

@@ -651,13 +651,14 @@ def yo_task_record(state: Path, turns: list[dict], number: int) -> dict | None:
     marker = f"[cx:{number:03d}]"
     path = state / "tasks" / f"{number:03d}.md"
     match = None
+    following = False
     for record in turns:
         payload = record.get("payload")
         if not isinstance(payload, dict):
             continue
         event = payload.get("event")
-        if match and event == "session-stopped":
-            break
+        if event == "session-stopped":
+            following = False
         if event not in YO_RESULTS:
             continue
 
@@ -666,13 +667,15 @@ def yo_task_record(state: Path, turns: list[dict], number: int) -> dict | None:
             continue
         if any(yo_input_matches(value, marker, path) for value in inputs):
             match = record
-        elif match and event != "input-rejected":
+            following = True
+        elif following and event != "input-rejected":
             # Only the next automatic turn in the same conversation can extend the task
-            if inputs or payload.get("session_id") != match["payload"].get("session_id"):
-                break
-            if not yo_in_grace(match, timestamp(record["received_at"])):
-                break
-            match = record
+            following = (
+                not inputs and payload.get("session_id") == match["payload"].get("session_id")
+                and yo_in_grace(match, timestamp(record["received_at"]))
+            )
+            if following:
+                match = record
     return match
 
 
