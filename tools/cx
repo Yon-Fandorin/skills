@@ -614,11 +614,26 @@ def latest_yo_notice(meta: Metadata, turns: list[dict], events: set[str] = YO_EV
     return None
 
 
-def yo_session_stop(meta: Metadata, turns: list[dict]) -> dict | None:
-    notice = latest_yo_notice(meta, turns, YO_SESSION_EVENTS)
-    if notice and notice["payload"]["event"] == "session-stopped":
-        return notice
-    return None
+def yo_session_stop(meta: Metadata, turns: list[dict], *, sent_at: float | None = None) -> dict | None:
+    if meta.app != "yo":
+        return None
+    stopped = None
+    for record in turns:
+        payload = record.get("payload")
+        if not isinstance(payload, dict) or payload.get("event") not in YO_SESSION_EVENTS:
+            continue
+        if record["received_at"] < meta.started_at:
+            continue
+        if payload["event"] == "session-stopped":
+            stopped = record
+        elif stopped:
+            if (
+                sent_at is not None and sent_at <= timestamp(stopped["received_at"])
+                and payload.get("session_id") != stopped["payload"].get("session_id")
+            ):
+                return stopped
+            stopped = None
+    return stopped
 
 
 def yo_expects_report(payload: dict) -> bool:
@@ -713,7 +728,7 @@ def task_result(
         )
         return yo_result(target.name, record, follow=follow)
     if current_yo:
-        stopped = yo_session_stop(meta, turns)
+        stopped = yo_session_stop(meta, turns, sent_at=target.sent_at)
         return yo_result(target.name, stopped) if stopped else None
 
     completion = find_completion_event(turns, target.number, target.sent_at, meta)

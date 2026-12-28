@@ -629,6 +629,18 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(cx.wait_for(["worker"], 3, 0)[0].message, "last")
         self.assertEqual(self.yo_status(), idle)
 
+    def test_yo_resuming_another_conversation_keeps_the_previous_task_stopped(self):
+        self.make_state("worker", "yo")
+        self.clock.sleep(1)
+        self.yo_notice("session-stopped", reason="offline")
+        self.yo_notice("session-resumed", session_id="other", turn=None)
+        self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].code, 4)
+
+        self.send_yo("next")
+        with self.assertRaises(cx.CxError) as raised:
+            cx.wait_for(["worker"], 2, 0)
+        self.assertEqual(raised.exception.code, 124)
+
     def test_yo_ignores_an_old_window_and_matches_out_of_order_results(self):
         state = self.make_state("worker", "yo")
         old_start = self.meta("worker").started_at
