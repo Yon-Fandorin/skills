@@ -644,8 +644,10 @@ def yo_task_record(turns: list[dict], number: int) -> dict | None:
         if any(value.startswith(marker) for value in inputs):
             match = record
         elif match and event != "input-rejected":
-            # Only the next automatic turn can extend a completed task
-            if inputs or not yo_in_grace(match, timestamp(record["received_at"])):
+            # Only the next automatic turn in the same conversation can extend the task
+            if inputs or payload.get("session_id") != match["payload"].get("session_id"):
+                break
+            if not yo_in_grace(match, timestamp(record["received_at"])):
                 break
             match = record
     return match

@@ -530,6 +530,14 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "running")
         self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].message, "other")
 
+    def test_yo_automatic_turn_in_another_conversation_cannot_replace_a_reply(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="original",
+                       background=1, automatic_reports=True)
+        self.yo_notice("turn-finished", session_id="other", inputs=[], last_message="unrelated",
+                       background=0, automatic_reports=True)
+        self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "original")
+
     def test_yo_background_does_not_consume_an_explicit_follow_up(self):
         self.make_state("worker", "yo")
         self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="running",
@@ -593,6 +601,7 @@ class CompanionTests(unittest.TestCase):
             meta.next_task = 4
             cx.save_metadata(handle, meta)
         cx.notify_yo(state, old_start, {"event": "session-stopped"})
+        self.assertFalse(cx.read_turns(state / "turns.jsonl"))
         self.yo_notice("turn-failed", turn=2, inputs=["[cx:003]\nsecond"], last_message="second",
                        background=0, automatic_reports=False)
         self.yo_notice("turn-finished", inputs=["[cx:002]\nfirst"], last_message="first",
