@@ -626,8 +626,22 @@ def yo_in_grace(record: dict, now: float) -> bool:
     return yo_expects_report(record["payload"]) and 0 <= elapsed < YO_BACKGROUND_GRACE_SECONDS
 
 
-def yo_task_record(turns: list[dict], number: int) -> dict | None:
+def yo_input_matches(value: str, marker: str, path: Path) -> bool:
+    if value.startswith(marker):
+        return True
+    # A paste can follow an unfinished draft. A quoted marker alone is not a task.
+    if marker + "\n" not in value:
+        return False
+    try:
+        body = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    return value.rstrip().endswith(f"{marker}\n{body}".rstrip())
+
+
+def yo_task_record(state: Path, turns: list[dict], number: int) -> dict | None:
     marker = f"[cx:{number:03d}]"
+    path = state / "tasks" / f"{number:03d}.md"
     match = None
     for record in turns:
         payload = record.get("payload")
@@ -642,7 +656,7 @@ def yo_task_record(turns: list[dict], number: int) -> dict | None:
         inputs = payload.get("inputs")
         if not isinstance(inputs, list):
             continue
-        if any(value.startswith(marker) for value in inputs):
+        if any(yo_input_matches(value, marker, path) for value in inputs):
             match = record
         elif match and event != "input-rejected":
             # Only the next automatic turn in the same conversation can extend the task
@@ -680,7 +694,7 @@ def task_result(
     target: WaitTarget, meta: Metadata, turns: list[dict], *, alive: bool = True
 ) -> WaitEvent | None:
     current_yo = meta.app == "yo" and target.sent_at >= timestamp(meta.started_at)
-    record = yo_task_record(turns, target.number)
+    record = yo_task_record(target.state, turns, target.number)
     if record:
         follow = (
             current_yo and alive and yo_expects_report(record["payload"])
@@ -1124,7 +1138,7 @@ def task_status(name: str, state: Path, meta: Metadata, turns: list[dict], alive
         return YO_FAILURES["session-stopped"]
     if meta.app == "yo":
         last_task = meta.next_task - 1
-        record = yo_task_record(turns, last_task)
+        record = yo_task_record(state, turns, last_task)
         if record and record["received_at"] >= meta.started_at:
             failure = YO_FAILURES.get(record["payload"]["event"])
             if failure:

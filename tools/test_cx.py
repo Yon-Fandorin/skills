@@ -467,6 +467,18 @@ class CompanionTests(unittest.TestCase):
                        last_message="right", background=0, automatic_reports=False)
         self.assertEqual(cx.wait_for(["worker"], 1, 0)[0].message, "right")
 
+    def test_yo_matches_a_task_after_a_draft_only_with_its_saved_body(self):
+        self.make_state("worker", "yo")
+        self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="first")
+        idle = self.yo_status()
+        task = self.send_yo("second\nline  \n")
+        self.yo_notice("turn-finished", inputs=["quote [cx:002]\nother"], last_message="other")
+        self.assertNotEqual(self.yo_status(), idle)
+        self.yo_notice("turn-finished", inputs=["draft " + task.rstrip()], last_message="right")
+        self.yo_notice("turn-finished", inputs=["quote " + task + "more"], last_message="later")
+        self.assertEqual(cx.wait_for(["worker"], 2, 0)[0].message, "right")
+        self.assertEqual(self.yo_status(), idle)
+
     def test_yo_background_without_automatic_reports_finishes_immediately(self):
         self.make_state("worker", "yo")
         self.yo_notice("turn-finished", inputs=["[cx:001]\nfirst"], last_message="done",
