@@ -5,7 +5,8 @@ description: >-
   fixes, feature changes, refactoring, and moving modules or tests. Follow
   repository contribution rules and the optional Code Wright profile. Also
   use for reviews specifically focused on code placement or readability of
-  an existing change, or when asked to configure Code Wright for a repository.
+  an existing change, when the user asks to audit every file of a named package
+  or directory, or when asked to configure Code Wright for a repository.
   Not for explanation-only requests, general code or PR reviews,
   architecture-only planning, or whole-codebase quality audits.
 ---
@@ -65,6 +66,17 @@ Treat a module split as a boundary change, not a file move. Identify the depende
 ### Review-only
 
 When the user requests inspection without edits, run **Ground** and **Review** against the requested state. For a working-tree review, include staged, unstaged, and untracked changes; for a branch review, use the requested base or range. Use read-only checks as needed and state which checks ran. Finish with findings or an explicit no-findings verdict, placement rationale, and verification limits. Leave files unchanged; **Confirm shape**, **Implement**, and implementation completion criteria apply only to authorized changes.
+
+### Package audit
+
+Run this only when the user asks to check a whole package or directory, such as before its first release. An ordinary edit or change review keeps its own scope. The audit is read-only, like [Review-only](#review-only), with the package's current files as its target instead of a diff.
+
+1. List the files in scope before reading, for example with `git ls-files <package>`, and state any that you leave out and why.
+2. Read every listed file top to bottom and run both passes of **Review** on it. Record a **structure** verdict and an **in-file reading** verdict for each file, including tests, manifests, and package documentation.
+3. Compare the list with the verdict table. The audit is incomplete while a file lacks either verdict. "No findings" describes only the files and governing references the audit read.
+4. Report required corrections separately from optional tidying and owner decisions, as [Review Result](references/code-placement-review.md#review-result) describes.
+
+After authorized fixes, record both verdicts again for each file they touched, because moving code can leave its tests, documentation, or neighbors out of place. Stop when only preferences that do not impede a reader remain; do not repeat the audit to reach zero remarks.
 
 ### Implementation
 

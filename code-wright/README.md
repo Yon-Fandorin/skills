@@ -5,9 +5,10 @@
 ```text
 $code-wright로 이 변경을 구현해줘.
 $code-wright로 현재 변경의 코드 배치와 가독성을 검토해줘.
+$code-wright로 crates/example 패키지의 모든 파일을 점검해줘.
 ```
 
-검토만 요청하면 파일을 수정하지 않는다. 실행 규칙과 언어·프레임워크별 참조는 [SKILL.md](SKILL.md), 언어·배치 승인 설정은 [저장소 프로필](references/repository-language-profile.md)을 따른다.
+검토나 점검만 요청하면 파일을 수정하지 않는다. 패키지 점검은 요청할 때만 실행하며, 파일마다 구조와 읽기 판정을 남기고 판정이 빠진 파일이 없는지 확인한다. 실행 규칙과 언어·프레임워크별 참조는 [SKILL.md](SKILL.md), 언어·배치 승인 설정은 [저장소 프로필](references/repository-language-profile.md)을 따른다.
 
 설치는 [저장소 안내](https://github.com/Yon-Fandorin/skills#설치)를 참고한다.
 

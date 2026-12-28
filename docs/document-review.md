@@ -29,7 +29,7 @@
 | `codebase-architecture/agents/openai.yaml` | 스킬 이름·표시·prompt·호출 정책의 일치 |
 | `codebase-architecture/references/boundary-cases.md` | 본문의 역할·관련 SKILL 참조 조건·권한·완료 기준 |
 | `code-wright/README.md` | 역할·호출·설치·예제·현재 문서 연결 |
-| `code-wright/SKILL.md` | 호출 조건·입력 권위·참조 분기·권한·완료 기준과 책임 경계 검토 신호·판단 근거·동작 보존 이동 후 미해결 검토 보고·위임한 구현과 검토에 전달할 규칙 |
+| `code-wright/SKILL.md` | 호출 조건·입력 권위·참조 분기·권한·완료 기준과 책임 경계 검토 신호·판단 근거·동작 보존 이동 후 미해결 검토 보고·패키지 점검의 실행 조건과 파일별 판정·종료 기준·위임한 구현과 검토에 전달할 규칙 |
 | `code-wright/agents/openai.yaml` | 스킬 이름·표시·prompt·호출 정책의 일치 |
 | `code-wright/fixtures/rust-test-layout/Cargo.toml` | 실제 테스트 발견·공개/비공개 접근 계약 |
 | `code-wright/fixtures/rust-test-layout/negative/lib.rs` | 실제 테스트 발견·공개/비공개 접근 계약 |

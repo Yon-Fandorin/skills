@@ -31,6 +31,11 @@ A delegated review checks what its brief names. Summarizing the rules for the
 delegate drops the ones the summary omits; pass the reference paths and the
 required verdict shape instead.
 
+An audit without a file list cannot show what it skipped, so "no findings" gets read
+as "no problems". List the target first and match the verdicts against it. Tidying
+creates placement errors of its own, so judge the touched files again, and give the
+loop an end: small remarks never run out.
+
 A shorthand in an implementation brief can invert a rule. "Minimal visibility"
 reads as a request for the narrowest modifier, while the rule asks for the
 smallest reachable scope. State the decision order, not its slogan. A lint that
