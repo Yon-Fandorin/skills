@@ -493,12 +493,13 @@ class CompanionTests(unittest.TestCase):
             self.assertFalse(state.exists())
 
 
-FAKE_APP = '''
+FAKE_APP = r'''
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tomllib
+import tty
 
 args = sys.argv[1:]
 app = Path(sys.argv[0]).name
@@ -507,17 +508,34 @@ Path(app + ".json").write_text(json.dumps(args))
 def report(prompt):
     if app == "yo":
         command = args[args.index("--notify-command") + 1]
-        event = {"event": "turn-finished", "last_message": prompt, "background": 0}
-        subprocess.run(["sh", "-c", command], input=json.dumps(event) + "\\n", text=True, check=True)
+        marker = prompt.splitlines()[0]
+        print(marker, flush=True)
+        with Path("inputs.jsonl").open("a") as handle:
+            print(json.dumps(prompt), file=handle)
+        event = {"event": "turn-finished", "inputs": [prompt], "last_message": marker,
+                 "background": 0, "automatic_reports": False}
+        subprocess.run(["sh", "-c", command], input=json.dumps(event) + "\n", text=True, check=True)
     else:
         command = tomllib.loads(args[1])["notify"]
         event = {"type": "agent-turn-complete", "client": "codex-tui", "thread-id": "fixture",
                  "input-messages": [prompt], "last-assistant-message": prompt}
         subprocess.run([*command, json.dumps(event)], check=True)
 
-report(args[args.index("--prompt") + 1] if app == "yo" else args[-1])
-for line in sys.stdin:
-    report(line.strip())
+if app == "yo":
+    tty.setraw(sys.stdin.fileno())
+    print("\x1b[?2004h", end="", flush=True)
+    while True:
+        paste = bytearray()
+        while (char := sys.stdin.buffer.read(1)) != b"\r":
+            if not char:
+                sys.exit()
+            paste.extend(char)
+        assert paste.startswith(b"\x1b[200~") and paste.endswith(b"\x1b[201~")
+        report(paste[6:-6].decode())
+else:
+    report(args[-1])
+    for line in sys.stdin:
+        report(line.strip())
 '''
 
 
@@ -584,17 +602,23 @@ class TmuxTests(unittest.TestCase):
         state = self.root / "state/cx/fixture/worker"
         start = ["start", "worker", "--cd", str(self.work), "--task", "-"]
         extra = ["--fullscreen", "--add-dir", "two 'words' $here"]
+        first = "첫 줄\n\n" + "  '본문' $value\n" * 1500
+        follow_up = "두 번째\n\t마지막 줄"
         self.invoke(*start, "--app", "yo", "--model", "host:fixture", "--effort", "low",
-                    "--", *extra, contents="first")
+                    "--", *extra, contents=first)
         self.assertIn("[cx:001]", self.invoke("wait", "worker", "--timeout", "10"))
         args = json.loads((self.work / "yo.json").read_text())
         self.assertEqual(args[args.index("--model") + 1], "host:fixture")
         self.assertEqual(args[args.index("--effort") + 1], "low")
         self.assertEqual(args[-len(extra):], extra)
-        self.assertIn(str(state / "tasks/001.md"), args[args.index("--prompt") + 1])
-        self.assertEqual((state / "tasks/001.md").read_text(), "first")
-        report = self.invoke("run", "worker", "--timeout", "10", contents="next")
-        self.assertIn(str(state / "tasks/002.md"), report)
+        self.assertNotIn("--prompt", args)
+        self.assertEqual((state / "tasks/001.md").read_text(), first)
+        report = self.invoke("run", "worker", "--timeout", "10", contents=follow_up)
+        self.assertIn("[cx:002]", report)
+        self.assertEqual((state / "tasks/002.md").read_text(), follow_up)
+        inputs = (self.work / "inputs.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(line) for line in inputs],
+                         [f"[cx:001]\n{first}", f"[cx:002]\n{follow_up}"])
         self.assertIn("[cx:002]", self.invoke("peek", "worker"))
         self.assertEqual(self.invoke("ls").split()[2:4], ["2", "2"])
         self.invoke("stop", "worker")

@@ -104,9 +104,11 @@ def component(value: str) -> str:
     return value
 
 
-def tmux(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
+def tmux(
+    *arguments: str, check: bool = True, input_text: str | None = None
+) -> subprocess.CompletedProcess:
     result = subprocess.run(
-        ["tmux", *arguments], capture_output=True, text=True, check=False
+        ["tmux", *arguments], input=input_text, capture_output=True, text=True, check=False
     )
     if check and result.returncode:
         raise CxError(f"tmux 오류: {result.stderr.strip() or '명령 실패'}")
@@ -351,6 +353,9 @@ def store_task(state: Path, meta: Metadata, contents: str) -> tuple[int, str]:
     path = tasks / f"{number:03d}.md"
     path.write_text(contents, encoding="utf-8")
     meta.next_task += 1
+    if meta.app == "yo":
+        return number, f"[cx:{number:03d}]\n{contents}"
+
     prompt = (
         f"[cx:{number:03d}] 작업 설명 파일을 읽고 그대로 수행하라: {path}"
         " — 끝나면 마지막 메시지에 보고만 짧게 쓴다."
@@ -383,8 +388,6 @@ def launch_command(args, executable: str, started_at: str, prompt: str | None) -
             command.extend(["--model", args.model])
         if args.effort is not None:
             command.extend(["--effort", args.effort])
-        if prompt is not None:
-            command.extend(["--prompt", prompt])
         return [*command, *args.app_options]
 
     override = "notify=[" + ",".join(toml_string(part) for part in notifier) + "]"
@@ -422,6 +425,7 @@ def start(args) -> None:
         # Preserve task numbers and reports when a stopped name is started again.
         if any(entry[0] == window_name for entry in windows(session)):
             raise CxError("이미 있음: cx send를 쓰세요")
+        meta.app = args.app
         number = None
         prompt = None
         if contents is not None:
@@ -437,7 +441,6 @@ def start(args) -> None:
         )
         meta.pane_id = result.stdout.strip()
         meta.window_name = window_name
-        meta.app = args.app
         meta.cwd = str(cwd)
         meta.started_at = started_at
         meta.thread_id = ""
@@ -445,7 +448,41 @@ def start(args) -> None:
         if number is not None:
             meta.sent_at[f"{number:03d}"] = started_at
         save_metadata(handle, meta)
+        if meta.app == "yo" and prompt is not None:
+            wait_for_input(meta, session)
+            enter_task(handle, meta, number, prompt)
     print(f"{window_name} 시작 (pane {meta.pane_id})")
+
+
+def wait_for_input(meta: Metadata, session: Session) -> None:
+    remaining = 5 - (time.time() - timestamp(meta.started_at))
+    if remaining > 0:
+        time.sleep(remaining)
+    require_alive(meta, session)
+
+
+def enter_task(handle, meta: Metadata, number: int, prompt: str) -> None:
+    if meta.app == "yo":
+        # Keep line breaks inside one paste and leave the user's buffers alone
+        buffer = f"cx-{os.getpid()}"
+        result = tmux(
+            "load-buffer", "-b", buffer, "-", ";",
+            "paste-buffer", "-r", "-p", "-d", "-b", buffer, "-t", meta.pane_id,
+            input_text=prompt, check=False,
+        )
+        if result.returncode:
+            tmux("delete-buffer", "-b", buffer, check=False)
+    else:
+        result = tmux("send-keys", "-t", meta.pane_id, "-l", "--", prompt, check=False)
+    if result.returncode:
+        raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
+
+    time.sleep(0.3)
+    meta.sent_at[f"{number:03d}"] = now_iso()
+    save_metadata(handle, meta)
+    result = tmux("send-keys", "-t", meta.pane_id, "Enter", check=False)
+    if result.returncode:
+        raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
 
 
 def send_task(name: str, source: str | None) -> int:
@@ -456,20 +493,9 @@ def send_task(name: str, source: str | None) -> int:
     contents = read_task(source)
     with metadata_file(state, write=True) as (handle, meta):
         require_alive(meta, session)
-        remaining = 5 - (time.time() - timestamp(meta.started_at))
-        if remaining > 0:
-            time.sleep(remaining)
-        require_alive(meta, session)
+        wait_for_input(meta, session)
         number, prompt = store_task(state, meta, contents)
-        result = tmux("send-keys", "-t", meta.pane_id, "-l", "--", prompt, check=False)
-        if result.returncode:
-            raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
-        time.sleep(0.3)
-        meta.sent_at[f"{number:03d}"] = now_iso()
-        save_metadata(handle, meta)
-        result = tmux("send-keys", "-t", meta.pane_id, "Enter", check=False)
-        if result.returncode:
-            raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
+        enter_task(handle, meta, number, prompt)
     return number
 
 
@@ -1322,7 +1348,7 @@ def parser() -> argparse.ArgumentParser:
             "종료코드: 0 성공/완료, 3 창·기록 없음, 4 yo 실패·중단·연결 종료, 10 승인 대기, 11 질문 대기, 124 시간 초과.\n"
             "이미 알린 승인·질문이 대기 중이면 중복 출력과 시간 초과 없이 기다립니다.\n"
             "Codex는 화면에 보이는 질문, yo는 알림에 담긴 공개 질문을 출력합니다.\n"
-            "send는 작업 파일 경로를 후속 입력합니다. 질문 선택지의 직접 답변 명령은 아닙니다.\n"
+            "send는 Codex에 작업 파일 경로를, yo에 본문을 보냅니다. 승인과 질문에는 해당 창에서 답하세요.\n"
             "질문에 직접 답하려면 Codex 창에서 화면의 to answer 단축키를 쓰세요 (기본 ⇧←).\n"
             "같은 저장소를 여러 Codex 창에서 고칠 때는 cx start ... -- --worktree를 쓰세요.\n"
             "예: cx start dev --task plan.md -- --no-alt-screen\n"
