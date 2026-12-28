@@ -387,6 +387,20 @@ class CompanionTests(unittest.TestCase):
         self.yo_notice("approval-needed", questions=[command])
         self.assertEqual(cx.wait_for(["worker"], None, 0)[0].code, 10)
 
+    def test_yo_refuses_tasks_while_a_request_is_open(self):
+        state = self.make_state("worker", "yo")
+        for event, code in (("question-needed", 11), ("approval-needed", 10)):
+            self.yo_notice(event, questions=[])
+            with patch.object(cx, "tmux") as tmux, self.assertRaises(cx.CxError) as raised:
+                cx.send_task("worker", None)
+            self.assertEqual(raised.exception.code, code)
+            tmux.assert_not_called()
+            self.assertEqual(self.meta("worker").next_task, 2)
+            self.assertFalse((state / "tasks/002.md").exists())
+            self.yo_notice("turn-resumed")
+        self.send_yo("next")
+        self.assertTrue((state / "tasks/002.md").exists())
+
     def test_yo_public_and_secret_questions_and_completion(self):
         self.make_state("worker", "yo")
         questions = [
@@ -412,8 +426,8 @@ class CompanionTests(unittest.TestCase):
                 self.clock.sleep(1)
                 self.make_state("worker", "yo")
                 if event == "session-stopped":
-                    self.yo_notice(event, turn=None, session_id=None, reason="start-failed")
-                    detail = "start-failed"
+                    self.yo_notice(event, turn=None, session_id=None, reason="start_failed")
+                    detail = "start_failed"
                 else:
                     number = self.meta("worker").next_task - 1
                     self.yo_notice(event, inputs=[f"[cx:{number:03d}]\nbody"],

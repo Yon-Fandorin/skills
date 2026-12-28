@@ -463,11 +463,16 @@ def start(args) -> None:
     print(f"{window_name} 시작 (pane {meta.pane_id})")
 
 
-def wait_for_input(meta: Metadata, session: Session) -> None:
-    remaining = 5 - (time.time() - timestamp(meta.started_at))
-    if remaining > 0:
-        time.sleep(remaining)
+def require_task_input(state: Path, meta: Metadata, session: Session) -> None:
     require_alive(meta, session)
+    if meta.app != "yo":
+        return
+    notice = latest_yo_notice(meta, read_turns(state / "turns.jsonl"))
+    if notice:
+        event = notice["payload"]["event"]
+        if event in ("approval-needed", "question-needed"):
+            code = 10 if event == "approval-needed" else 11
+            raise CxError(f"{meta.window_name} 창에서 먼저 답한 뒤 작업을 다시 보내세요.", code)
 
 
 def enter_task(handle, meta: Metadata, number: int, prompt: str) -> None:
@@ -498,11 +503,14 @@ def send_task(name: str, source: str | None) -> int:
     session = current_session()
     state = state_path(session, name)
     with metadata_file(state) as (_, meta):
-        require_alive(meta, session)
+        require_task_input(state, meta, session)
     contents = read_task(source)
+    # Leave the metadata lock free for notifications while the pane starts
+    remaining = 5 - (time.time() - timestamp(meta.started_at))
+    if remaining > 0:
+        time.sleep(remaining)
     with metadata_file(state, write=True) as (handle, meta):
-        require_alive(meta, session)
-        wait_for_input(meta, session)
+        require_task_input(state, meta, session)
         number, prompt = store_task(state, meta, contents)
         enter_task(handle, meta, number, prompt)
     return number
