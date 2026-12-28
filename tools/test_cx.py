@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -319,6 +320,13 @@ class CompanionTests(unittest.TestCase):
         self.assertNotIn("app", data)
         self.assertEqual(self.meta().app, "codex")
 
+    def test_new_state_is_private_without_changing_existing_directories(self):
+        state = self.root / "dev"
+        self.assertEqual(state.stat().st_mode & 0o777, 0o700)
+        state.chmod(0o750)
+        self.make_state("dev")
+        self.assertEqual(state.stat().st_mode & 0o777, 0o750)
+
     def test_send_transmits_a_task_file_reference(self):
         with patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0, "", "")) as tmux, patch.object(cx, "read_task", return_value="Use name."):
             number = cx.send_task("dev", "answer.md")
@@ -554,6 +562,23 @@ class TmuxTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
+
+    def test_immediate_exit_preserves_the_error_without_changing_the_origin_pane(self):
+        (self.root / "bin/yo").write_text("#!/bin/sh\necho startup-error\nexit 2\n")
+        self.invoke("start", "worker", "--app", "yo", "--cd", str(self.work))
+        panes = subprocess.check_output(
+            ["tmux", "list-panes", "-a", "-F", "#{window_name} #{remain-on-exit}"],
+            env=self.env, text=True,
+        ).splitlines()
+        self.assertEqual([line for line in panes if line.endswith(" on")], ["cx-worker on"])
+        deadline = time.monotonic() + 5
+        while subprocess.check_output(
+            ["tmux", "display-message", "-p", "-t", "fixture:cx-worker", "#{pane_dead}"],
+            env=self.env, text=True,
+        ).strip() != "1":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertIn("startup-error", self.invoke("peek", "worker"))
 
     def test_yo_and_default_codex_share_window_commands_and_keep_reports(self):
         state = self.root / "state/cx/fixture/worker"

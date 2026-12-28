@@ -261,7 +261,7 @@ def owner_status(owner: dict) -> str:
 def metadata_file(state: Path, *, create: bool = False, write: bool = False):
     for _ in range(3):
         if create:
-            state.mkdir(parents=True, exist_ok=True)
+            state.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             handle = (state / "meta.json").open(
                 "a+" if create else ("r+" if write else "r"), encoding="utf-8"
@@ -432,7 +432,8 @@ def start(args) -> None:
             "new-window", "-d", "-P", "-F", "#{pane_id}",
             "-t", f"{session.name}:", "-n", window_name, "-c", str(cwd),
             "-e", f"CX_STATE={state}", "-e", f"CX_CHAIN_NOTIFY={chained}",
-            "--", shlex.join(command),
+            "--", shlex.join(command), ";",
+            "set-option", "-p", "-t", f"={session.name}:={window_name}", "remain-on-exit", "on",
         )
         meta.pane_id = result.stdout.strip()
         meta.window_name = window_name
@@ -444,7 +445,6 @@ def start(args) -> None:
         if number is not None:
             meta.sent_at[f"{number:03d}"] = started_at
         save_metadata(handle, meta)
-        tmux("set-option", "-p", "-t", meta.pane_id, "remain-on-exit", "on")
     print(f"{window_name} 시작 (pane {meta.pane_id})")
 
 
