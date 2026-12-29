@@ -78,7 +78,7 @@ References: [PEP 8](https://peps.python.org/pep-0008/#a-foolish-consistency-is-t
 
 ## Verification
 
-Use the repository-pinned toolchain and repository-provided gates when present. When the repository is silent, run the formatter or style check, compile or static check, and nearest meaningful tests that are conventional for the changed language and target. Do not introduce a new toolchain or project-wide gate merely to verify a scoped change.
+Use the repository-pinned toolchain and repository-provided gates when present. When the repository is silent, run the formatter or style check, compile or static check, and the tests related to the change, as [Run Related Tests](tests.md#run-related-tests) describes. Do not introduce a new toolchain or project-wide gate merely to verify a scoped change.
 
 Add the nearest compiler or linter command when the repository requires warning-free code or when the changed target is not compiled by those tests.
 

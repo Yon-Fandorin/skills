@@ -50,6 +50,21 @@ warning favors the current shape. State a positive test beside the warnings, and
 floor that keeps an already tidy tree from being divided further. Check both sides
 with raw code from before a known-good reorganization and with the tidy result.
 
+## Test decisions
+
+Placement rules and "update affected tests" do not say which tests are worth
+having, so suites fill with checks that cannot catch a product mistake. Ask for the
+mistake each test catches before asking where it belongs.
+
+Judging a removal by how trivial the code looks drops checks on short conversions
+that carry money, access, or personal data. Require the name of the test that still
+fails for the same mistake. State when to add a test beside the list of tests to
+avoid, so that the list does not discourage needed coverage.
+
+"Run the nearest tests" can match no test or miss a caller, while running every
+suite for each edit spends most of its time compiling unrelated code. Define what
+makes a test related, when to widen the run, and who runs the full suite.
+
 ## Language and framework boundaries
 
 Keep the implementation and review workflow independent of language and framework.
