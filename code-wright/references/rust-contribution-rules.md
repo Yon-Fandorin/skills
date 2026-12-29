@@ -39,24 +39,36 @@ A library crate root is always an entry file, even when its only child is `tests
 
 A layout or tidy task asks to reorganize or review how code is divided among files; a task limited to a named move or extraction is not one.
 
-In a layout or tidy task, run this test on each covered non-test file longer than about 200 lines of code, not counting comments and documentation, and on a shorter one only when it holds unrelated types, such as a crate-wide error beside a client. In other tasks, run it on a changed file longer than about 300 such lines. Length decides where the test is worth running, not its result.
+Judge a file by the concepts it holds, not by its length or by how comfortably it reads. In a layout or tidy task, run this test on every covered non-test file. Start with those longer than about 200 lines of code, not counting comments and documentation, and continue with the shorter ones: two different concepts in 60 lines still belong apart. In other tasks, run it on a changed file that is longer than about 300 such lines or that gains a new concept.
 
 Split the file when it holds two or more parts that each:
 
 1. have a job you can name without "and", "helpers", or "misc";
 2. own something the other parts do not: state, an invariant, a protocol stage or direction, an external boundary, or a family of operations;
 3. meet the rest through a few calls, or only through the central type's private state; and
-4. carry enough code that a reader gains from opening it alone. A few short methods stay with their type even when they form a family.
+4. are a different concept from the rest, or carry enough code that a reader gains from opening them alone.
+
+Parts are different concepts when each has its own noun phrase and changes for a reason unrelated to the others; then even a few lines get their own file. A type with its methods, a table with its lookup, and the steps of one operation are one concept, so a few short methods stay with their type even when they form a family.
 
 Typical parts are public API and configuration, decoding and encoding, connection setup and the established connection, a stream or transport adapter, input or environment validation, filtering, the main loop and its cleanup, and operation families on one store such as register, inspect, and maintain.
 
-Shared private state is a reason to choose an owner file with children, not a reason to keep one long file. A type whose methods form separate families can pass the test even though every method takes `&self`.
+Being short, reading well in one file, or having a single user does not keep different concepts together. Shared private state is a reason to choose an owner file with children, not a reason to keep one long file. A type whose methods form separate families can pass the test even though every method takes `&self`.
 
 Keep parts together when a split would divide one atomic operation or lock scope between owners, need a new step 4 modifier or a wider public API under [Item visibility](#item-visibility), or leave a part that only forwards calls. The possibility of a finer split is not a reason to make one.
 
 In a layout or tidy task, a file that passes the test is the maintenance cost; no separate harm has to be shown. In any other task, keep the requested scope and report the split as an optional follow-up. For every tested file, record the parts considered and the verdict.
 
 Place a new module, or in a layout or tidy task a misplaced one, inside the nearest module that contains all of its users when the dependency direction permits and no public path changes: under its only user, or in the shared parent when several children of one concept use it. A module whose `impl` block adds operations of the type's own concept belongs under the module that defines the type. A top-level module that is a layer or has its own error concept stays beside the main type even when only that type uses it; do not move the whole crate under one module. Name each module after its job. Moving code changes its module path, so check whether anything depends on default `tracing` targets, `module_path!`, or `std::any::type_name` output, then pin the old value or report the change.
+
+### Merging files
+
+In a layout or tidy task, run this test on each small file and on every file that a split created. After any split, run it on the new files. Merge a file into its user when all of these hold:
+
+1. it is a fragment of the user's concept, so neither file makes sense without the other;
+2. only that file uses it; and
+3. the merged file still passes as one concept.
+
+Fields, constructors, or forwarding functions that are `pub` only to connect the two files are evidence of a fragment. Being short or having one user is not enough by itself: a different concept, a public type that readers look up by name, code selected by a feature or platform, and one of several parallel siblings keep their own file. When the case is unclear, leave the files as they are.
 
 ### Item visibility
 

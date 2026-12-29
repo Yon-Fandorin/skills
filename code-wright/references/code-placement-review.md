@@ -49,8 +49,11 @@ When a long file is hard to follow, identify where the reader loses the thread.
 Compare grouping related declarations in place with splitting off a distinct
 responsibility. Weigh how easily readers can trace the main flow and what they
 would need to follow across files. Line count alone does not justify a split.
-In a layout or tidy task, passing a language reference's split test, such as the one
-for [Rust](rust-contribution-rules.md#splitting-a-file), does.
+Reading well in one place does not justify keeping different concepts together, and
+a fragment of one concept does not earn its own file. In a layout or tidy task, a
+language reference's split and merge tests decide, such as those for Rust
+([splitting](rust-contribution-rules.md#splitting-a-file),
+[merging](rust-contribution-rules.md#merging-files)).
 
 Use [React Readability](react-readability.md) for React/TSX reading flow and
 [Python Code Shape](python-code-shape.md#python-readability) for Python expressions.
@@ -61,7 +64,8 @@ Separate required corrections from optional tidying. Each placement or order
 finding needs an exact location, evidence from an owner or local precedent, the
 maintenance or behavior consequence, and the smallest useful adjustment. A
 different structure or shorter file alone is not a finding. In a layout or
-tidy task, a file that passes the language reference's split test is a finding.
+tidy task, a file that passes the language reference's split or merge test is a
+finding.
 
 When no finding survives, state the ownership and order verdict with the relevant
 rationale. Report only checks actually run; a green formatter or compiler does
