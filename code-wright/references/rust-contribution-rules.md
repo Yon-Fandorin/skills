@@ -85,9 +85,21 @@ impl State {
 }
 ```
 
-Changing an item's form is not a move under step 3. Do not turn a constructor or method of an exported type into a module function only to drop its modifier: `pub(super) fn new` called as `Registry::new(..)` reads better than a `pub fn new` called as `registry::new(..)`. Prefer the module function only when the call names the work better than the method did, as `expiry::next_batch(..)` can for one stage of a type's work. Judge the call sites, not the number of modifiers removed.
+An internal constructor or method of an exported type can also move out of the `impl` block. In the type's private module, a plain `pub fn` reaches the same callers and needs no modifier:
 
-In **Review**, list every restricted modifier the change adds or touches, and in a layout or tidy task every one in the covered files, with its step and reason. For step 4, name the rejected move. A clean `clippy::redundant_pub_crate` run does not replace this check: the lint skips methods, fields, and items restricted to a nested module. When a repository enables `unreachable_pub`, it has chosen `pub(crate)` over unreachable `pub`; use that spelling wherever steps 2 and 3 say plain `pub`, and do not move an item only to exchange one modifier for another.
+```rust
+// Avoid: the modifier exists only because the constructor sits on the exported type.
+impl Error {
+    pub(super) fn json(input: &[u8], source: serde_json::Error) -> Self { .. }
+}
+
+// Prefer: called as `error::json(input, source)`, which reads the same.
+pub fn json(input: &[u8], source: serde_json::Error) -> Error { .. }
+```
+
+Choose the function when its call reads about as well as the method call did. Keep the restricted method when the function would only forward to another one, would leave the type's module, or would break up a chain of method calls. Judge the call sites, not the number of modifiers removed.
+
+In **Review**, list every restricted modifier the change adds or touches, and in a layout or tidy task every one in the covered files, with its step and reason. For step 4, name the rejected move, and report each modifier that stays to the user instead of recording it only in a verdict table. A clean `clippy::redundant_pub_crate` run does not replace this check: the lint skips methods, fields, and items restricted to a nested module. When a repository enables `unreachable_pub`, it has chosen `pub(crate)` over unreachable `pub`; use that spelling wherever steps 2 and 3 say plain `pub`, and do not move an item only to exchange one modifier for another.
 
 ## Verification
 
