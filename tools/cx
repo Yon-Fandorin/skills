@@ -475,21 +475,66 @@ def require_task_input(state: Path, meta: Metadata, session: Session) -> None:
             raise CxError(f"{meta.window_name} 창에서 먼저 답한 뒤 작업을 다시 보내세요.", code)
 
 
-def enter_task(handle, meta: Metadata, number: int, prompt: str) -> None:
-    if meta.app == "yo":
-        # Keep line breaks inside one paste and leave the user's buffers alone
-        buffer = f"cx-{uuid4().hex}"
-        result = tmux(
-            "load-buffer", "-b", buffer, "-", ";",
-            "paste-buffer", "-r", "-p", "-d", "-b", buffer, "-t", meta.pane_id,
-            input_text=prompt, check=False,
+def paste_text(pane_id: str, text: str) -> subprocess.CompletedProcess:
+    # Keep line breaks inside one paste and leave the user's buffers alone
+    buffer = f"cx-{uuid4().hex}"
+    result = tmux(
+        "load-buffer", "-b", buffer, "-", ";",
+        "paste-buffer", "-r", "-p", "-d", "-b", buffer, "-t", pane_id,
+        input_text=text, check=False,
+    )
+    if result.returncode:
+        tmux("delete-buffer", "-b", buffer, check=False)
+    return result
+
+
+def codex_input_holds(pane_id: str, marker: str) -> bool:
+    """Report whether the Codex input box, the last `›` block on screen, contains the marker."""
+    lines = tmux("capture-pane", "-p", "-t", pane_id, check=False).stdout.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith("›")]
+    if not starts:
+        return False
+    # The box wraps a marker that follows a long draft
+    return marker in "".join("".join(lines[starts[-1]:]).split())
+
+
+def wait_for_codex_input(pane_id: str, marker: str, held: bool, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while codex_input_holds(pane_id, marker) != held:
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def submit_codex_task(handle, meta: Metadata, number: int) -> None:
+    marker = f"[cx:{number:03d}]"
+    if not wait_for_codex_input(meta.pane_id, marker, True, 10):
+        raise CxError(
+            f"{meta.window_name} 입력칸에 작업이 보이지 않아 Enter를 누르지 않았습니다."
+            " 창을 확인하세요.", 3,
         )
+    meta.sent_at[f"{number:03d}"] = now_iso()
+    save_metadata(handle, meta)
+    # A busy Codex can insert a line break for Enter instead of submitting
+    for _ in range(3):
+        result = tmux("send-keys", "-t", meta.pane_id, "Enter", check=False)
         if result.returncode:
-            tmux("delete-buffer", "-b", buffer, check=False)
-    else:
-        result = tmux("send-keys", "-t", meta.pane_id, "-l", "--", prompt, check=False)
+            raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
+        if wait_for_codex_input(meta.pane_id, marker, False, 3):
+            return
+    raise CxError(
+        f"작업이 {meta.window_name} 입력칸에 남아 있습니다. 창에서 Enter를 누르거나 지우세요.", 3
+    )
+
+
+def enter_task(handle, meta: Metadata, number: int, prompt: str) -> None:
+    result = paste_text(meta.pane_id, prompt)
     if result.returncode:
         raise CxError(f"pane 입력 실패: {meta.window_name}", 3)
+    if meta.app == "codex":
+        submit_codex_task(handle, meta, number)
+        return
 
     time.sleep(0.3)
     meta.sent_at[f"{number:03d}"] = now_iso()

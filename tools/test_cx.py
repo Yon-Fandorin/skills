@@ -152,6 +152,34 @@ class FakeClock:
             raise AssertionError("wait did not finish within the fixture timeline")
 
 
+class CodexWindow:
+    """Show a Codex input box that takes a paste and may read Enter as a line break."""
+
+    def __init__(self, line_breaks=0, screen=None):
+        self.line_breaks = line_breaks
+        self.screen = screen
+        self.text = ""
+        self.submitted = []
+        self.enters = 0
+
+    def tmux(self, *args, check=True, input_text=None):
+        output = ""
+        if args[0] == "load-buffer":
+            self.text += input_text
+        elif args[0] == "capture-pane":
+            output = self.screen or f"• Earlier answer\n\n› {self.text}\n\n  gpt fixture\n"
+        elif args[0] == "send-keys" and args[-1] == "Enter":
+            self.enters += 1
+            if self.enters <= self.line_breaks:
+                self.text += "\n  "
+            else:
+                self.submitted.append(self.text)
+                self.text = ""
+        else:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args, 0, output, "")
+
+
 class CompanionTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -341,15 +369,44 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(state.stat().st_mode & 0o777, 0o750)
 
     def test_send_transmits_a_task_file_reference(self):
-        with patch.object(cx, "tmux", return_value=subprocess.CompletedProcess([], 0, "", "")) as tmux, patch.object(cx, "read_task", return_value="Use name."):
+        window = CodexWindow()
+        with patch.object(cx, "tmux", window.tmux), patch.object(cx, "read_task", return_value="Use name."):
             number = cx.send_task("dev", "answer.md")
         self.assertEqual(number, 2)
-        args = tmux.call_args_list[0].args
-        self.assertEqual(args[:5], ("send-keys", "-t", "%1", "-l", "--"))
-        self.assertIn("[cx:002]", args[5])
-        self.assertNotIn("Use name.", args[5])
+        self.assertIn("[cx:002]", window.submitted[0])
+        self.assertNotIn("Use name.", window.submitted[0])
         self.assertEqual((self.root / "dev" / "tasks" / "002.md").read_text(), "Use name.")
-        self.assertEqual(tmux.call_args_list[-1].args, ("send-keys", "-t", "%1", "Enter"))
+        self.assertEqual(window.enters, 1)
+
+    def test_send_presses_enter_again_when_codex_inserts_a_line_break(self):
+        window = CodexWindow(line_breaks=2)
+        with patch.object(cx, "tmux", window.tmux), patch.object(cx, "read_task", return_value="task"):
+            cx.send_task("dev", None)
+        self.assertEqual(window.enters, 3)
+        self.assertEqual(len(window.submitted), 1)
+
+    def test_send_fails_while_the_task_stays_in_the_input_box(self):
+        window = CodexWindow(line_breaks=9)
+        with patch.object(cx, "tmux", window.tmux), patch.object(cx, "read_task", return_value="task"):
+            with self.assertRaisesRegex(cx.CxError, "남아 있습니다") as raised:
+                cx.send_task("dev", None)
+        self.assertEqual(raised.exception.code, 3)
+        self.assertEqual(window.submitted, [])
+
+    def test_send_does_not_press_enter_before_the_task_is_visible(self):
+        window = CodexWindow(screen=APPROVAL)
+        with patch.object(cx, "tmux", window.tmux), patch.object(cx, "read_task", return_value="task"):
+            with self.assertRaisesRegex(cx.CxError, "Enter를 누르지 않았습니다") as raised:
+                cx.send_task("dev", None)
+        self.assertEqual(raised.exception.code, 3)
+        self.assertEqual(window.enters, 0)
+
+    def test_the_input_box_is_told_apart_from_a_sent_message(self):
+        sent = "› [cx:002] task\n\n• Working (1s • esc to interrupt)\n\n"
+        for box, held in (("› Ask Codex to do anything\n", False), ("› long draft [cx:0\n  02] task\n", True)):
+            result = subprocess.CompletedProcess([], 0, sent + box, "")
+            with self.subTest(box=box), patch.object(cx, "tmux", return_value=result):
+                self.assertEqual(cx.codex_input_holds("%1", "[cx:002]"), held)
 
     def test_yo_uses_notifications_even_when_screen_looks_like_codex(self):
         self.make_state("worker", "yo")
@@ -709,23 +766,25 @@ def report(prompt):
                  "input-messages": [prompt], "last-assistant-message": prompt}
         subprocess.run([*command, json.dumps(event)], check=True)
 
-if app == "yo":
-    tty.setraw(sys.stdin.fileno())
-    print("\x1b[?2004h", end="", flush=True)
-    if "--prompt" in args:
-        report(args[args.index("--prompt") + 1])
-    while True:
-        paste = bytearray()
-        while (char := sys.stdin.buffer.read(1)) != b"\r":
-            if not char:
-                sys.exit()
-            paste.extend(char)
-        assert paste.startswith(b"\x1b[200~") and paste.endswith(b"\x1b[201~")
-        report(paste[6:-6].decode())
-else:
+tty.setraw(sys.stdin.fileno())
+print("\x1b[?2004h", end="", flush=True)
+if app == "codex":
     report(args[-1])
-    for line in sys.stdin:
-        report(line.strip())
+    print("\r\n› ", end="", flush=True)
+elif "--prompt" in args:
+    report(args[args.index("--prompt") + 1])
+while True:
+    paste = bytearray()
+    while (char := sys.stdin.buffer.read(1)) != b"\r":
+        if not char:
+            sys.exit()
+        paste.extend(char)
+        if app == "codex" and paste.endswith(b"\x1b[201~"):
+            print(paste[6:-6].decode(), end="", flush=True)
+    assert paste.startswith(b"\x1b[200~") and paste.endswith(b"\x1b[201~")
+    if app == "codex":
+        print("\r\n› ", end="", flush=True)
+    report(paste[6:-6].decode())
 '''
 
 
@@ -827,6 +886,7 @@ class TmuxTests(unittest.TestCase):
         args = json.loads((self.work / "codex.json").read_text())
         self.assertIn('service_tier="fast"', args)
         self.assertEqual(args[-2], "--no-alt-screen")
+        self.assertIn("[cx:004]", self.invoke("run", "worker", "--timeout", "10", contents="next"))
         self.invoke("stop", "worker", "--purge")
         self.assertFalse(state.exists())
 

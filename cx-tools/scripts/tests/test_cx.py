@@ -548,6 +548,48 @@ class FakeClock:
             raise AssertionError("wait did not finish within the fixture timeline")
 
 
+class SubmitTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        for name in ("monotonic", "sleep"):
+            replacement = patch.object(cx.time, name, getattr(self.clock, name))
+            replacement.start()
+            self.addCleanup(replacement.stop)
+        saved = patch.object(cx, "save_metadata")
+        saved.start()
+        self.addCleanup(saved.stop)
+        self.enters = 0
+
+    def submit(self, screen):
+        def tmux(*args, **kwargs):
+            self.enters += args[0] == "send-keys"
+            return subprocess.CompletedProcess(args, 0, screen(), "")
+
+        with patch.object(cx, "tmux", tmux):
+            cx.submit_codex_task(None, cx.Metadata(pane_id="%1", window_name="cx-dev"), 2)
+
+    def test_enter_is_pressed_again_after_a_line_break(self):
+        self.submit(lambda: "› Ask Codex\n" if self.enters == 3 else "› [cx:002] task\n")
+        self.assertEqual(self.enters, 3)
+
+    def test_a_task_left_in_the_input_box_is_an_error(self):
+        with self.assertRaisesRegex(cx.CxError, "남아 있습니다") as raised:
+            self.submit(lambda: "› [cx:002] task\n")
+        self.assertEqual(raised.exception.code, 3)
+
+    def test_enter_is_not_pressed_before_the_task_is_visible(self):
+        with self.assertRaisesRegex(cx.CxError, "Enter를 누르지 않았습니다"):
+            self.submit(lambda: "Would you like to run the following command?\n› 1. Yes, proceed\n")
+        self.assertEqual(self.enters, 0)
+
+    def test_the_input_box_is_told_apart_from_a_sent_message(self):
+        sent = "› [cx:002] task\n\n• Working (1s • esc to interrupt)\n\n"
+        for box, held in (("› Ask Codex to do anything\n", False), ("› long draft [cx:0\n  02] task\n", True)):
+            result = subprocess.CompletedProcess([], 0, sent + box, "")
+            with self.subTest(box=box), patch.object(cx, "tmux", return_value=result):
+                self.assertEqual(cx.codex_input_holds("%1", "[cx:002]"), held)
+
+
 class QuestionCompanionTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
@@ -845,7 +887,7 @@ class TmuxTests(unittest.TestCase):
             binary = root / "bin"
             binary.mkdir()
             stub = binary / "codex"
-            stub.write_text(f"#!{sys.executable}\n" + '''import json, os, subprocess, sys, tomllib
+            stub.write_text(f"#!{sys.executable}\n" + '''import json, os, subprocess, sys, tomllib, tty
 args = sys.argv[1:]
 notify = next(tomllib.loads(value)["notify"] for value in args if value.startswith("notify="))
 def report(prompt):
@@ -853,9 +895,25 @@ def report(prompt):
     subprocess.run([*notify, json.dumps(payload)], check=True)
 print("fixture Codex ready", flush=True)
 report(args[-1])
-for line in sys.stdin:
-    if line.strip().startswith("[cx:"):
-        report(line.strip())
+tty.setraw(sys.stdin.fileno())
+print("\\x1b[?2004h\\r\\n› ", end="", flush=True)
+typed, enters = b"", 0
+while char := sys.stdin.buffer.read(1):
+    if char != b"\\r":
+        typed += char
+        if typed.endswith(b"\\x1b[201~"):
+            assert typed.startswith(b"\\x1b[200~")
+            typed = typed[6:-6]
+            print(typed.decode(), end="", flush=True)
+        continue
+    enters += 1
+    # The first Enter becomes a line break, as in a Codex that is too busy
+    if enters == 1:
+        print("\\r\\n  ", end="", flush=True)
+        continue
+    print("\\r\\n› ", end="", flush=True)
+    report(typed.decode())
+    typed = b""
 ''')
             stub.chmod(0o755)
             socket = str(root / "tmux.sock")

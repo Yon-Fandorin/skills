@@ -66,7 +66,7 @@ progress comes from `wait`, not repeated calls to `peek`.
 | `10` | An approval dialog was detected. Relay the request to the user, then resume `wait`. |
 | `11` | Questions are pending. Answer implementation details directly; ask the user when a decision requires their input. Then resume `wait`. |
 | `12` | The model's safety filter refused the turn, which sends no completion. Do not resend in the same thread: `stop` the companion and `start` a new one with a task rewritten as quality review, without words such as attack, vulnerability, exploit, misuse or fault injection, and with concrete test questions instead. |
-| `3` | The pane ended or the state disappeared. Inspect `ls --all` and, if the pane remains, `peek NAME -n 30`. |
+| `3` | The pane ended, the state disappeared, or `send` could not submit the task. Inspect `ls --all` and, if the pane remains, `peek NAME -n 30`. When the error says that the task is still in the input box, press Enter in that window instead of sending it again. |
 | `124` | The wait timed out; the companion continues running. Diagnose with `peek` or wait again. |
 | Other | Read stderr and resolve the failure before retrying. |
 
